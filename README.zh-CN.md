@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" width="96" height="96" alt="T3CodePlugin" />
+</p>
+
 <h1 align="center">T3CodePlugin</h1>
 
 <p align="center">适用于 T3 Code 桌面端的模块化自定义前端插件套件。</p>

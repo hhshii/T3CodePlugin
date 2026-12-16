@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" width="96" height="96" alt="T3CodePlugin" />
+</p>
+
 <h1 align="center">T3CodePlugin</h1>
 
 <p align="center">A modular custom frontend plugin suite for T3 Code Desktop.</p>

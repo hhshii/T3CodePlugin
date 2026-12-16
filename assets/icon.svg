@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <!-- Deep obsidian macOS squircle surface -->
+    <linearGradient id="bg-grad" x1="256" y1="20" x2="256" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22242c" />
+      <stop offset="30%" stop-color="#101116" />
+      <stop offset="100%" stop-color="#060608" />
+    </linearGradient>
+
+    <!-- Subtle top glass sheen -->
+    <radialGradient id="top-sheen" cx="50%" cy="4%" r="62%" fx="50%" fy="4%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.18" />
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle emerald ambient glow behind plugin badge -->
+    <radialGradient id="emerald-glow" cx="79%" cy="22%" r="36%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.22" />
+      <stop offset="55%" stop-color="#10b981" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Crisp rim highlight border -->
+    <linearGradient id="rim-grad" x1="256" y1="20" x2="256" y2="492" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.30" />
+      <stop offset="42%" stop-color="#ffffff" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.14" />
+    </linearGradient>
+
+    <!-- Brushed metallic silver gradient for T3 monogram -->
+    <linearGradient id="metal-grad" x1="220" y1="150" x2="220" y2="338" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="52%" stop-color="#e5e7ee" />
+      <stop offset="100%" stop-color="#a8afbc" />
+    </linearGradient>
+
+    <!-- Emerald lightning bolt gradient -->
+    <linearGradient id="bolt-grad" x1="402" y1="74" x2="402" y2="148" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7" />
+      <stop offset="52%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+
+    <!-- Telemetry bar gradients -->
+    <linearGradient id="bar-model" x1="92" y1="0" x2="254" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <linearGradient id="bar-tool" x1="262" y1="0" x2="366" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+    <linearGradient id="bar-human" x1="374" y1="0" x2="420" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a78bfa" />
+      <stop offset="100%" stop-color="#8b5cf6" />
+    </linearGradient>
+
+    <filter id="text-shadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#000000" flood-opacity="0.58" />
+    </filter>
+
+    <filter id="bolt-glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="4" stdDeviation="9" flood-color="#10b981" flood-opacity="0.42" />
+    </filter>
+
+    <clipPath id="squircle-clip">
+      <rect x="20" y="20" width="472" height="472" rx="110" />
+    </clipPath>
+  </defs>
+
+  <!-- Main macOS squircle body -->
+  <g clip-path="url(#squircle-clip)">
+    <rect x="20" y="20" width="472" height="472" rx="110" fill="url(#bg-grad)" />
+    <rect x="20" y="20" width="472" height="472" rx="110" fill="url(#top-sheen)" />
+    <rect x="20" y="20" width="472" height="472" rx="110" fill="url(#emerald-glow)" />
+
+    <!-- Subtle technical grid lines -->
+    <g stroke="#ffffff" stroke-opacity="0.032" stroke-width="1">
+      <line x1="128" y1="20" x2="128" y2="492" />
+      <line x1="256" y1="20" x2="256" y2="492" />
+      <line x1="384" y1="20" x2="384" y2="492" />
+      <line x1="20" y1="148" x2="492" y2="148" />
+      <line x1="20" y1="256" x2="492" y2="256" />
+      <line x1="20" y1="364" x2="492" y2="364" />
+    </g>
+  </g>
+
+  <!-- Crisp inner rim highlight -->
+  <rect
+    x="21.5"
+    y="21.5"
+    width="469"
+    height="469"
+    rx="108.5"
+    stroke="url(#rim-grad)"
+    stroke-width="3"
+    fill="none"
+  />
+
+  <!-- Crisp geometric brushed-silver T3 monogram (clean breathing room from badge) -->
+  <g filter="url(#text-shadow)" fill="url(#metal-grad)">
+    <!-- Letter T -->
+    <path d="M90 162 C90 158 93 155 97 155 H217 C221 155 224 158 224 162 V183 C224 187 221 190 217 190 H175 V330 C175 334 172 337 168 337 H146 C142 337 139 334 139 330 V190 H97 C93 190 90 187 90 183 Z" />
+
+    <!-- Digit 3 (crisp geometric cut matching T3 Code identity) -->
+    <path d="M242 162 C242 158 245 155 249 155 H342 C360 155 371 167 371 186 C371 200 364 211 350 220 L318 238 C351 243 375 262 375 291 C375 322 349 341 309 341 C277 341 251 328 237 308 C234 304 236 298 240 295 L258 286 C262 284 267 285 270 290 C279 301 292 308 308 308 C326 308 337 299 337 287 C337 272 325 264 304 264 H284 C280 264 277 261 277 257 V241 C277 237 279 234 283 232 L326 206 C332 202 335 198 335 193 C335 190 332 188 327 188 H249 C245 188 242 185 242 181 Z" />
+  </g>
+
+  <!-- Modular plugin lightning badge (top-right, cleanly separated) -->
+  <g filter="url(#bolt-glow)">
+    <rect
+      x="362"
+      y="62"
+      width="84"
+      height="84"
+      rx="24"
+      fill="#0b1c16"
+      stroke="#34d399"
+      stroke-opacity="0.62"
+      stroke-width="2.5"
+    />
+    <path
+      d="M409 78 L382 108 H401 L396 130 L426 98 H406 L409 78 Z"
+      fill="url(#bolt-grad)"
+    />
+  </g>
+
+  <!-- Bottom telemetry waterfall bar (Model / Tools / Human Wait) -->
+  <g>
+    <rect x="90" y="388" width="332" height="22" rx="11" fill="#ffffff" fill-opacity="0.065" />
+    <!-- Model (Emerald) -->
+    <rect x="94" y="392" width="160" height="14" rx="7" fill="url(#bar-model)" />
+    <!-- Tools (Amber) -->
+    <rect x="262" y="392" width="104" height="14" rx="7" fill="url(#bar-tool)" />
+    <!-- Human wait (Violet) -->
+    <rect x="374" y="392" width="44" height="14" rx="7" fill="url(#bar-human)" />
+  </g>
+</svg>

@@ -98,6 +98,9 @@
     const threadChangeListeners = new Set();
     const localeChangeListeners = new Set();
     const registryListeners = new Set();
+    const hudListeners = new Set();
+    const hudTabs = new Map();
+    const pillSegments = new Map();
     const plugins = new Map();
     const knownThreads = new Set();
 
@@ -262,6 +265,75 @@
           // Isolate listener errors
         }
       }
+    }
+
+    function notifyHud(reason = "render") {
+      for (const listener of hudListeners) {
+        try {
+          listener(reason);
+        } catch {
+          // Isolate HUD listener errors
+        }
+      }
+    }
+
+    function registerHudTab(def) {
+      if (!def || typeof def.id !== "string" || !def.id.trim()) {
+        throw new Error("HUD tab definition must include a non-empty string `id`.");
+      }
+      const entry = {
+        order: 100,
+        ...def,
+        id: def.id.trim(),
+      };
+      hudTabs.set(entry.id, entry);
+      notifyHud("tabs");
+      return () => {
+        if (hudTabs.get(entry.id) === entry) {
+          hudTabs.delete(entry.id);
+          notifyHud("tabs");
+        }
+      };
+    }
+
+    function listHudTabs() {
+      return [...hudTabs.values()].sort(
+        (a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id)
+      );
+    }
+
+    function registerPillSegment(def) {
+      if (!def || typeof def.id !== "string" || !def.id.trim()) {
+        throw new Error("Pill segment definition must include a non-empty string `id`.");
+      }
+      const entry = {
+        order: 100,
+        ...def,
+        id: def.id.trim(),
+      };
+      pillSegments.set(entry.id, entry);
+      notifyHud("segments");
+      return () => {
+        if (pillSegments.get(entry.id) === entry) {
+          pillSegments.delete(entry.id);
+          notifyHud("segments");
+        }
+      };
+    }
+
+    function listPillSegments() {
+      return [...pillSegments.values()].sort(
+        (a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id)
+      );
+    }
+
+    function requestHudRender() {
+      notifyHud("render");
+    }
+
+    function subscribeHud(fn) {
+      hudListeners.add(fn);
+      return () => hudListeners.delete(fn);
     }
 
     function setActiveThreadId(threadId) {
@@ -453,6 +525,23 @@
           disposers.push(cancel);
           return cancel;
         },
+        registerHudTab(def) {
+          const unsub = registerHudTab({
+            pluginId: record.def.id,
+            ...def,
+          });
+          disposers.push(unsub);
+          return unsub;
+        },
+        registerPillSegment(def) {
+          const unsub = registerPillSegment({
+            pluginId: record.def.id,
+            ...def,
+          });
+          disposers.push(unsub);
+          return unsub;
+        },
+        requestHudRender,
       };
 
       try {
@@ -558,7 +647,8 @@
     }
 
     const host = {
-      version: "0.1.0",
+      version: "0.2.0",
+      storage,
       registerPlugin,
       isEnabled,
       setEnabled,
@@ -571,6 +661,7 @@
       setLocalePreference,
       syncLocaleFromHost,
       createTranslator,
+      onDomReady,
       onLocaleChange(fn) {
         localeChangeListeners.add(fn);
         return () => localeChangeListeners.delete(fn);
@@ -579,6 +670,12 @@
         registryListeners.add(fn);
         return () => registryListeners.delete(fn);
       },
+      registerHudTab,
+      listHudTabs,
+      registerPillSegment,
+      listPillSegments,
+      requestHudRender,
+      subscribeHud,
       installWebSocketTap,
       installNavigationTap,
       installLocaleObserver,

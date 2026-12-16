@@ -122,4 +122,59 @@ describe("T3CodePlugin Host", () => {
     assert.equal(resolveDictionaryLocale("ko-KR", dicts), "ko");
     assert.equal(resolveDictionaryLocale("fr-FR", dicts), "en");
   });
+
+  it("manages HUD tabs and pill segments and auto-cleans them on plugin disable", () => {
+    const storage = makeMemoryStorage();
+    const host = createPluginHost({ storage, windowObj: null, documentObj: null });
+    const hudEvents = [];
+    host.subscribeHud((reason) => hudEvents.push(reason));
+
+    host.registerPlugin({
+      id: "alpha",
+      name: "Alpha",
+      setup(ctx) {
+        ctx.registerHudTab({ id: "tab-b", order: 20, label: "B" });
+        ctx.registerPillSegment({ id: "pill-b", order: 20, render: () => "B" });
+      },
+    });
+
+    host.registerPlugin({
+      id: "beta",
+      name: "Beta",
+      setup(ctx) {
+        ctx.registerHudTab({ id: "tab-a", order: 10, label: "A" });
+        ctx.registerPillSegment({ id: "pill-a", order: 10, render: () => "A" });
+      },
+    });
+
+    assert.deepEqual(
+      host.listHudTabs().map((t) => t.id),
+      ["tab-a", "tab-b"]
+    );
+    assert.deepEqual(
+      host.listPillSegments().map((s) => s.id),
+      ["pill-a", "pill-b"]
+    );
+
+    host.requestHudRender();
+    assert.ok(hudEvents.includes("render"));
+
+    // Disabling beta automatically removes its tab & pill segment
+    host.setEnabled("beta", false);
+    assert.deepEqual(
+      host.listHudTabs().map((t) => t.id),
+      ["tab-b"]
+    );
+    assert.deepEqual(
+      host.listPillSegments().map((s) => s.id),
+      ["pill-b"]
+    );
+
+    // Re-enabling beta re-registers them in order
+    host.setEnabled("beta", true);
+    assert.deepEqual(
+      host.listHudTabs().map((t) => t.id),
+      ["tab-a", "tab-b"]
+    );
+  });
 });

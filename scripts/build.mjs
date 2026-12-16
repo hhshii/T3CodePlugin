@@ -26,7 +26,8 @@ const PLUGIN_OUT_DIR = path.join(DIST_DIR, "t3-plugin");
 const BASE_META_PATH = path.join(DIST_DIR, ".t3-base-meta.json");
 const BASE_HTML_PATH = path.join(DIST_DIR, ".index.base.html");
 
-const CORE_SCRIPTS = ["plugin-host.js"];
+const CORE_STYLES = ["plugin-hud.css"];
+const CORE_SCRIPTS = ["plugin-host.js", "plugin-hud.js"];
 
 function findT3Asar() {
   const candidates = [];
@@ -186,6 +187,10 @@ function injectPlugins({ cacheBust = "" } = {}) {
   const suffix = cacheBust ? `?v=${cacheBust}` : "";
   const tags = ["    <!-- T3CodePlugin Host & Modules (injected before app bootstrap) -->"];
 
+  for (const style of CORE_STYLES) {
+    fs.copyFileSync(path.join(CORE_DIR, style), path.join(coreOutDir, style));
+    tags.push(`    <link rel="stylesheet" href="/t3-plugin/core/${style}${suffix}" />`);
+  }
   for (const script of CORE_SCRIPTS) {
     fs.copyFileSync(path.join(CORE_DIR, script), path.join(coreOutDir, script));
     tags.push(`    <script src="/t3-plugin/core/${script}${suffix}"></script>`);

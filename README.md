@@ -1,32 +1,51 @@
-# T3CodePlugin
+<h1 align="center">T3CodePlugin</h1>
 
-A modular **T3 Code Custom Frontend plugin suite** — provides a shared plugin host (`WebSocket` RPC tap, active-thread tracking, enable/disable lifecycle) and pluggable modules under `src/plugins/`, built cleanly on top of your installed T3 Code desktop app without modifying T3 Code's backend, database, or app bundle.
+<p align="center">A modular custom frontend plugin suite for T3 Code Desktop.</p>
 
-## Built-in Plugins
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a>
+</p>
 
-### 1. TPS Monitor (`src/plugins/tps`)
-- **Real-time TPS while streaming**: Intercepts T3 Code's WebSocket RPC stream (`orchestration.subscribeThread`), estimating live speed from `text-delta` chunks (CJK-aware) and live `tokenUsage` ticks (`~` / `est`).
-- **Exact post-turn TPS**: Switches to exact `turnTokenUsage.outputTokens` when a turn completes.
-- **Excludes tool wait time**: Merges overlapping tool execution intervals (`command_execution`, `file_change`, `mcp_tool_call`, etc.) and reports both pure generation TPS and wall-clock TPS.
-- **TTFT (Time To First Token) & Decode Speed**: Measures time to first token live while waiting (`TTFT 850ms…`), locks it on first output, reports pure decode speed (excluding both TTFT and tool wait), and tracks per-model average TTFT.
-- **Per-model speed history**: Aggregates average TPS, peak TPS, average TTFT, turns, and output tokens per model in `localStorage`.
-- **Native theme & i18n integration**: Uses T3 Code's CSS variables (`--card`, `--popover`, `--foreground`, `--border`, `--font-mono`), automatically follows T3 Code's UI language (`<html lang>` with `en` / `zh` / `zh-TW` / `ja` / `ko` support and optional manual override), draggable floating pill, and `Option+T` (`Alt+T`) visibility toggle.
+<p align="center">
+  T3 Code Desktop (macOS) · Node.js 20+ · Zero npm dependencies
+</p>
+
+## About
+
+T3CodePlugin layers a lightweight plugin host and pluggable UI modules on top of your installed T3 Code Desktop frontend via **View → Use Custom Frontend…**. It taps T3 Code's native WebSocket RPC stream in read-only mode, leaving the backend, database, and app bundle untouched.
+
+## Built-in Plugin: TPS Monitor
+
+- **Live and exact TPS.** Streams real-time tokens/sec estimates (`~`) as text deltas arrive, then switches to exact server-reported `turnTokenUsage.outputTokens` as soon as a turn completes.
+- **TTFT and decode speed.** Tracks Time To First Token live while waiting (`TTFT 850ms…`), locks in first-token latency on output, and reports pure decode speed alongside generation speed.
+- **Tool-wait exclusion.** Merges overlapping tool execution intervals (`command_execution`, `file_change`, `mcp_tool_call`, etc.) to separate pure model generation speed (**Gen Speed**) from end-to-end throughput (**Wall Speed**).
+- **Per-model speed history.** Aggregates average TPS, peak TPS, average TTFT, turn counts, and total output tokens per model across sessions.
+- **Native theme and language sync.** Uses T3 Code's CSS variables to follow light, dark, and custom themes automatically, and watches `<html lang>` to follow T3 Code's UI language (`en`, `zh`, `zh-TW`, `ja`, `ko`) with an optional manual override.
+- **Unobtrusive HUD.** Draggable floating pill with dynamic popover alignment, sliding tab indicator, GPU-composited motion, `Esc` to close, and `Option+T` (`Alt+T`) to toggle visibility.
 
 ## Quick Start
 
-```bash
-# Build the custom frontend into ./dist (auto-extracts bundled UI from installed T3 Code)
+1. Clone this repository and build the custom frontend into `dist/`:
+
+```sh
+git clone https://github.com/hhshii/T3CodePlugin.git
+cd T3CodePlugin
 npm run build
 ```
 
-1. Open **T3 Code Desktop**.
-2. Go to **View → Use Custom Frontend…**
-3. Enter the absolute path to the built `dist` folder (e.g. `/path/to/T3CodePlugin/dist`) or click **Browse…**.
-4. Click **Trust and Use** (restore anytime via **View → Restore Bundled Frontend**).
+2. Open **T3 Code Desktop** and choose **View → Use Custom Frontend…**.
+3. Enter the absolute path to the generated `dist` folder (for example, `/path/to/T3CodePlugin/dist`) or click **Browse…**.
+4. Click **Trust and Use**.
 
-## Adding a New Plugin
+To switch back to the stock UI at any time, choose **View → Restore Bundled Frontend**. After upgrading T3 Code Desktop, run `node scripts/build.mjs --clean` to re-extract the latest bundled client.
 
-Create a folder under `src/plugins/<your-plugin>/` containing a `manifest.json`:
+## Privacy
+
+T3CodePlugin runs entirely locally inside your T3 Code Desktop window. It makes no external network requests, never writes to T3 Code's database or `.app` bundle, and stores only your model speed history, pill position, and plugin preferences in browser `localStorage`.
+
+## Adding a Plugin
+
+Create a directory under `src/plugins/<your-plugin>/` with a `manifest.json`:
 
 ```json
 {
@@ -39,24 +58,28 @@ Create a folder under `src/plugins/<your-plugin>/` containing a `manifest.json`:
 }
 ```
 
-Register in `my-plugin.js` via `globalThis.T3CodePlugin.registerPlugin({ id, name, setup(ctx) { ... } })`. `scripts/build.mjs` auto-discovers and injects every plugin manifest on `npm run build` / `npm run dev`.
+Register your module via `globalThis.T3CodePlugin.registerPlugin({ id, name, setup(ctx) { ... } })`. The shared host provides `onRpcOutbound`, `onRpcInbound`, `onThreadChange`, `onLocaleChange`, `createTranslator`, and lifecycle disposal. `scripts/build.mjs` auto-discovers every plugin manifest under `src/plugins/`.
 
 ## Development
 
-```bash
+```sh
 # Run unit tests
 npm test
 
-# Watch src/ and auto-rebuild dist/ (T3 Code reloads automatically)
+# Watch src/ and rebuild dist/ automatically (T3 Code reloads on change)
 npm run dev
 
-# Re-extract bundled frontend after upgrading T3 Code
+# Re-extract bundled frontend from installed T3 Code app.asar
 node scripts/build.mjs --clean
 ```
 
-## Project Structure
+### Project Structure
 
-- `src/core/plugin-host.js` — Shared plugin host (single WebSocket RPC tap, thread navigation tracking, plugin registry & lifecycle).
+- `src/core/plugin-host.js` — Shared plugin host (WebSocket RPC tap, thread tracking, T3-synced i18n, plugin lifecycle).
 - `src/plugins/tps/` — Built-in TPS Monitor plugin (`manifest.json`, `tps-engine.js`, `tps-plugin.js`, `tps-plugin.css`).
-- `scripts/build.mjs` — Zero-dependency ASAR extractor & plugin injector with incremental caching and watch mode.
+- `scripts/build.mjs` — Zero-dependency ASAR extractor and plugin injector with incremental caching and watch mode.
 - `test/` — Unit tests for the plugin host and TPS engine.
+
+## Feedback
+
+For bug reports or plugin ideas, open an issue on [GitHub Issues](https://github.com/hhshii/T3CodePlugin/issues).

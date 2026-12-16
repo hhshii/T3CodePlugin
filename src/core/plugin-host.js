@@ -1,0 +1,607 @@
+/**
+ * T3CodePlugin — Core Plugin Host.
+ *
+ * Provides shared infrastructure for all T3 Code Custom Frontend plugins:
+ * - Single transparent WebSocket RPC tap (outbound + inbound JSON frames)
+ * - Active thread navigation tracking (SPA history + subscribeThread RPC)
+ * - T3-synced i18n locale tracking (`<html lang>` MutationObserver + translator helper)
+ * - Plugin registration, lifecycle (setup / dispose), and enable/disable persistence
+ */
+(function initT3CodePluginHost(root) {
+  "use strict";
+
+  const ENABLED_STORAGE_KEY = "t3code-plugin:enabled:v1";
+  const LOCALE_STORAGE_KEY = "t3code-plugin:locale:v1";
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  function parseJsonMessages(raw) {
+    if (typeof raw !== "string") return [];
+    const trimmed = raw.trim();
+    if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      return Array.isArray(parsed) ? parsed : [parsed];
+    } catch {
+      return [];
+    }
+  }
+
+  function normalizeLocaleTag(raw) {
+    if (typeof raw !== "string") return "en";
+    const cleaned = raw.trim().replaceAll("_", "-");
+    if (!cleaned) return "en";
+    return cleaned;
+  }
+
+  /**
+   * Resolves a BCP-47 locale tag (e.g. "zh-Hans-CN", "zh-TW", "ja-JP", "en-US")
+   * to the best matching key in `dictionaries`.
+   */
+  function resolveDictionaryLocale(rawLocale, dictionaries) {
+    if (!dictionaries || typeof dictionaries !== "object") return "en";
+    const keys = Object.keys(dictionaries);
+    if (keys.length === 0) return "en";
+
+    const lowerMap = new Map(keys.map((k) => [k.toLowerCase(), k]));
+    const normalized = normalizeLocaleTag(rawLocale);
+    const lower = normalized.toLowerCase();
+
+    if (lowerMap.has(lower)) return lowerMap.get(lower);
+
+    const parts = lower.split("-");
+    const lang = parts[0];
+
+    // Special-case Traditional vs Simplified Chinese
+    if (lang === "zh") {
+      const isTraditional =
+        parts.includes("hant") ||
+        parts.includes("tw") ||
+        parts.includes("hk") ||
+        parts.includes("mo");
+      if (isTraditional && lowerMap.has("zh-tw")) return lowerMap.get("zh-tw");
+      if (lowerMap.has("zh-cn")) return lowerMap.get("zh-cn");
+      if (lowerMap.has("zh")) return lowerMap.get("zh");
+    }
+
+    // Try progressive subtag stripping (e.g. pt-br-x -> pt-br -> pt)
+    for (let len = parts.length - 1; len >= 1; len--) {
+      const candidate = parts.slice(0, len).join("-");
+      if (lowerMap.has(candidate)) return lowerMap.get(candidate);
+    }
+
+    if (lowerMap.has("en")) return lowerMap.get("en");
+    return keys[0];
+  }
+
+  function interpolate(template, params) {
+    if (typeof template !== "string") return String(template ?? "");
+    if (!params) return template;
+    return template.replace(/\{(\w+)\}/g, (_match, key) =>
+      Object.prototype.hasOwnProperty.call(params, key) && params[key] !== undefined
+        ? String(params[key])
+        : `{${key}}`
+    );
+  }
+
+  function createPluginHost(options = {}) {
+    const storage =
+      options.storage !== undefined
+        ? options.storage
+        : typeof localStorage !== "undefined"
+          ? localStorage
+          : null;
+    const win = options.windowObj !== undefined ? options.windowObj : typeof window !== "undefined" ? window : null;
+    const doc = options.documentObj !== undefined ? options.documentObj : typeof document !== "undefined" ? document : null;
+
+    const outboundListeners = new Set();
+    const inboundListeners = new Set();
+    const threadChangeListeners = new Set();
+    const localeChangeListeners = new Set();
+    const registryListeners = new Set();
+    const plugins = new Map();
+    const knownThreads = new Set();
+
+    let activeThreadId = null;
+    let enabledOverrides = {};
+    let localePreference = "auto";
+    let detectedLocale = "en";
+    let currentLocale = "en";
+
+    function loadPreferences() {
+      if (!storage) return;
+      try {
+        const raw = storage.getItem(ENABLED_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            enabledOverrides = parsed;
+          }
+        }
+      } catch {
+        // Ignore corrupted storage
+      }
+      try {
+        const savedLocale = storage.getItem(LOCALE_STORAGE_KEY);
+        if (typeof savedLocale === "string" && savedLocale.trim()) {
+          localePreference = savedLocale.trim();
+        }
+      } catch {
+        // Ignore storage error
+      }
+    }
+
+    function saveEnabledOverrides() {
+      if (!storage) return;
+      try {
+        storage.setItem(ENABLED_STORAGE_KEY, JSON.stringify(enabledOverrides));
+      } catch {
+        // Ignore quota errors
+      }
+    }
+
+    function saveLocalePreference() {
+      if (!storage) return;
+      try {
+        storage.setItem(LOCALE_STORAGE_KEY, localePreference);
+      } catch {
+        // Ignore quota errors
+      }
+    }
+
+    function readHostLocaleFromDom() {
+      const htmlLang = doc && doc.documentElement && typeof doc.documentElement.lang === "string"
+        ? doc.documentElement.lang.trim()
+        : "";
+      if (htmlLang) return normalizeLocaleTag(htmlLang);
+      const navLang = win && win.navigator && typeof win.navigator.language === "string"
+        ? win.navigator.language.trim()
+        : "";
+      return navLang ? normalizeLocaleTag(navLang) : "en";
+    }
+
+    function computeEffectiveLocale() {
+      return localePreference && localePreference !== "auto"
+        ? normalizeLocaleTag(localePreference)
+        : detectedLocale;
+    }
+
+    function notifyLocaleChange() {
+      const next = computeEffectiveLocale();
+      if (next === currentLocale) return;
+      currentLocale = next;
+      for (const listener of localeChangeListeners) {
+        try {
+          listener(currentLocale, {
+            preference: localePreference,
+            detected: detectedLocale,
+          });
+        } catch {
+          // Isolate plugin listener errors
+        }
+      }
+    }
+
+    function syncLocaleFromHost() {
+      const nextDetected = readHostLocaleFromDom();
+      const changedDetected = nextDetected !== detectedLocale;
+      detectedLocale = nextDetected;
+      const prevEffective = currentLocale;
+      notifyLocaleChange();
+      if (changedDetected && prevEffective === currentLocale && localePreference === "auto") {
+        // Keep listeners updated if detected changed
+        for (const listener of localeChangeListeners) {
+          try {
+            listener(currentLocale, { preference: localePreference, detected: detectedLocale });
+          } catch {
+            // Isolate errors
+          }
+        }
+      }
+    }
+
+    function setLocalePreference(pref) {
+      const next = typeof pref === "string" && pref.trim() ? pref.trim() : "auto";
+      if (next === localePreference) return;
+      localePreference = next;
+      saveLocalePreference();
+      const prev = currentLocale;
+      notifyLocaleChange();
+      // Even if effective locale stayed the same (e.g. auto=zh -> explicit zh), notify UI
+      if (prev === currentLocale) {
+        for (const listener of localeChangeListeners) {
+          try {
+            listener(currentLocale, { preference: localePreference, detected: detectedLocale });
+          } catch {
+            // Isolate errors
+          }
+        }
+      }
+    }
+
+    function installLocaleObserver() {
+      syncLocaleFromHost();
+      if (!doc || !doc.documentElement) return null;
+      const Observer = (win && win.MutationObserver) || (typeof MutationObserver !== "undefined" ? MutationObserver : null);
+      if (typeof Observer !== "function") return null;
+      if (doc.documentElement.__t3CodePluginLangObserved) return null;
+      doc.documentElement.__t3CodePluginLangObserved = true;
+
+      const observer = new Observer(() => {
+        syncLocaleFromHost();
+      });
+      observer.observe(doc.documentElement, {
+        attributes: true,
+        attributeFilter: ["lang", "dir"],
+      });
+      return observer;
+    }
+
+    function createTranslator(dictionaries) {
+      return function t(key, params) {
+        const langKey = resolveDictionaryLocale(currentLocale, dictionaries);
+        const dict = dictionaries[langKey] || dictionaries.en || {};
+        const fallbackDict = dictionaries.en || {};
+        const raw = Object.prototype.hasOwnProperty.call(dict, key)
+          ? dict[key]
+          : Object.prototype.hasOwnProperty.call(fallbackDict, key)
+            ? fallbackDict[key]
+            : key;
+        return interpolate(raw, params);
+      };
+    }
+
+    loadPreferences();
+    detectedLocale = readHostLocaleFromDom();
+    currentLocale = computeEffectiveLocale();
+
+    function notifyRegistry() {
+      for (const listener of registryListeners) {
+        try {
+          listener();
+        } catch {
+          // Isolate listener errors
+        }
+      }
+    }
+
+    function setActiveThreadId(threadId) {
+      if (!threadId || typeof threadId !== "string") return;
+      knownThreads.add(threadId);
+      if (threadId === activeThreadId) return;
+      activeThreadId = threadId;
+      for (const listener of threadChangeListeners) {
+        try {
+          listener(activeThreadId);
+        } catch {
+          // Isolate listener errors
+        }
+      }
+    }
+
+    function emitOutbound(raw) {
+      const messages = parseJsonMessages(raw);
+      for (const msg of messages) {
+        if (
+          msg &&
+          msg._tag === "Request" &&
+          msg.payload &&
+          typeof msg.payload.threadId === "string" &&
+          (msg.tag === "orchestration.subscribeThread" || msg.tag === "peerLinks.subscribeThread")
+        ) {
+          setActiveThreadId(msg.payload.threadId);
+        }
+      }
+      for (const listener of outboundListeners) {
+        try {
+          listener(raw);
+        } catch {
+          // Isolate plugin errors
+        }
+      }
+    }
+
+    function emitInbound(raw) {
+      for (const listener of inboundListeners) {
+        try {
+          listener(raw);
+        } catch {
+          // Isolate plugin errors
+        }
+      }
+    }
+
+    function syncActiveThreadFromLocation() {
+      if (!win || !win.location) return;
+      try {
+        const segments = (win.location.pathname || "")
+          .split("/")
+          .map((s) => decodeURIComponent(s))
+          .filter(Boolean);
+        for (let i = segments.length - 1; i >= 0; i--) {
+          const seg = segments[i];
+          if (knownThreads.has(seg) || UUID_RE.test(seg)) {
+            setActiveThreadId(seg);
+            return;
+          }
+        }
+      } catch {
+        // Ignore URL decode errors
+      }
+    }
+
+    function installWebSocketTap(targetGlobal = root) {
+      const NativeWebSocket = targetGlobal.WebSocket;
+      if (typeof NativeWebSocket !== "function" || NativeWebSocket.__t3CodePluginTapped) {
+        return false;
+      }
+
+      class PluginHostWebSocket extends NativeWebSocket {
+        constructor(url, protocols) {
+          if (protocols !== undefined) {
+            super(url, protocols);
+          } else {
+            super(url);
+          }
+
+          try {
+            super.addEventListener("message", (event) => {
+              if (typeof event.data === "string") {
+                emitInbound(event.data);
+              }
+            });
+          } catch {
+            // Never interfere with host WebSocket flow
+          }
+        }
+
+        send(data) {
+          if (typeof data === "string") {
+            emitOutbound(data);
+          }
+          return super.send(data);
+        }
+      }
+
+      PluginHostWebSocket.__t3CodePluginTapped = true;
+      targetGlobal.WebSocket = PluginHostWebSocket;
+      return true;
+    }
+
+    function installNavigationTap() {
+      if (!win || !win.history) return;
+      if (win.__t3CodePluginNavTapped) return;
+      win.__t3CodePluginNavTapped = true;
+
+      const wrap = (method) => {
+        const original = win.history[method];
+        if (typeof original !== "function") return;
+        win.history[method] = function wrappedHistory(...args) {
+          const result = original.apply(this, args);
+          queueMicrotask(syncActiveThreadFromLocation);
+          return result;
+        };
+      };
+      wrap("pushState");
+      wrap("replaceState");
+      win.addEventListener("popstate", syncActiveThreadFromLocation);
+    }
+
+    function onDomReady(callback) {
+      if (!doc) {
+        callback();
+        return () => {};
+      }
+      if (doc.readyState !== "loading") {
+        callback();
+        return () => {};
+      }
+      let cancelled = false;
+      const handler = () => {
+        if (!cancelled) callback();
+      };
+      doc.addEventListener("DOMContentLoaded", handler, { once: true });
+      return () => {
+        cancelled = true;
+        doc.removeEventListener("DOMContentLoaded", handler);
+      };
+    }
+
+    function mountPlugin(record) {
+      if (record.active || typeof record.def.setup !== "function") return;
+      const disposers = [];
+      let disposed = false;
+
+      const ctx = {
+        host,
+        storage,
+        onRpcOutbound(fn) {
+          outboundListeners.add(fn);
+          const unsub = () => outboundListeners.delete(fn);
+          disposers.push(unsub);
+          return unsub;
+        },
+        onRpcInbound(fn) {
+          inboundListeners.add(fn);
+          const unsub = () => inboundListeners.delete(fn);
+          disposers.push(unsub);
+          return unsub;
+        },
+        onThreadChange(fn) {
+          threadChangeListeners.add(fn);
+          const unsub = () => threadChangeListeners.delete(fn);
+          disposers.push(unsub);
+          return unsub;
+        },
+        onLocaleChange(fn) {
+          localeChangeListeners.add(fn);
+          const unsub = () => localeChangeListeners.delete(fn);
+          disposers.push(unsub);
+          return unsub;
+        },
+        getLocale: () => currentLocale,
+        getLocalePreference: () => localePreference,
+        getDetectedLocale: () => detectedLocale,
+        setLocalePreference,
+        createTranslator,
+        getActiveThreadId() {
+          return activeThreadId;
+        },
+        onDomReady(fn) {
+          const cancel = onDomReady(() => {
+            if (!disposed) fn();
+          });
+          disposers.push(cancel);
+          return cancel;
+        },
+      };
+
+      try {
+        const handle = record.def.setup(ctx);
+        record.active = true;
+        record.dispose = () => {
+          if (disposed) return;
+          disposed = true;
+          try {
+            if (handle && typeof handle.dispose === "function") {
+              handle.dispose();
+            } else if (typeof handle === "function") {
+              handle();
+            }
+          } finally {
+            while (disposers.length > 0) {
+              const fn = disposers.pop();
+              try {
+                fn();
+              } catch {
+                // Ignore disposer error
+              }
+            }
+            record.active = false;
+            record.dispose = null;
+          }
+        };
+      } catch (err) {
+        console.error(`[T3CodePlugin] Failed to mount plugin "${record.def.id}":`, err);
+        while (disposers.length > 0) {
+          try {
+            disposers.pop()();
+          } catch {
+            // Ignore
+          }
+        }
+      }
+    }
+
+    function unmountPlugin(record) {
+      if (!record.active || !record.dispose) return;
+      try {
+        record.dispose();
+      } catch (err) {
+        console.error(`[T3CodePlugin] Failed to dispose plugin "${record.def.id}":`, err);
+      }
+    }
+
+    function isEnabled(pluginId) {
+      const record = plugins.get(pluginId);
+      if (!record) return false;
+      if (Object.prototype.hasOwnProperty.call(enabledOverrides, pluginId)) {
+        return Boolean(enabledOverrides[pluginId]);
+      }
+      return record.def.defaultEnabled !== false;
+    }
+
+    function setEnabled(pluginId, enabled) {
+      const record = plugins.get(pluginId);
+      if (!record) return false;
+      const next = Boolean(enabled);
+      enabledOverrides[pluginId] = next;
+      saveEnabledOverrides();
+      if (next) mountPlugin(record);
+      else unmountPlugin(record);
+      notifyRegistry();
+      return true;
+    }
+
+    function registerPlugin(def) {
+      if (!def || typeof def.id !== "string" || !def.id.trim()) {
+        throw new Error("Plugin definition must include a non-empty string `id`.");
+      }
+      const existing = plugins.get(def.id);
+      if (existing) {
+        unmountPlugin(existing);
+      }
+      const record = {
+        def: {
+          defaultEnabled: true,
+          ...def,
+        },
+        active: false,
+        dispose: null,
+      };
+      plugins.set(def.id, record);
+      if (isEnabled(def.id)) {
+        mountPlugin(record);
+      }
+      notifyRegistry();
+      return record;
+    }
+
+    function listPlugins() {
+      return [...plugins.values()].map((record) => ({
+        id: record.def.id,
+        name: record.def.name || record.def.id,
+        description: record.def.description || "",
+        version: record.def.version || "0.1.0",
+        enabled: isEnabled(record.def.id),
+        active: record.active,
+      }));
+    }
+
+    const host = {
+      version: "0.1.0",
+      registerPlugin,
+      isEnabled,
+      setEnabled,
+      listPlugins,
+      getActiveThreadId: () => activeThreadId,
+      setActiveThreadId,
+      getLocale: () => currentLocale,
+      getDetectedLocale: () => detectedLocale,
+      getLocalePreference: () => localePreference,
+      setLocalePreference,
+      syncLocaleFromHost,
+      createTranslator,
+      onLocaleChange(fn) {
+        localeChangeListeners.add(fn);
+        return () => localeChangeListeners.delete(fn);
+      },
+      subscribeRegistry(fn) {
+        registryListeners.add(fn);
+        return () => registryListeners.delete(fn);
+      },
+      installWebSocketTap,
+      installNavigationTap,
+      installLocaleObserver,
+      emitOutbound,
+      emitInbound,
+      syncActiveThreadFromLocation,
+    };
+
+    return host;
+  }
+
+  const globalHost = createPluginHost();
+  if (typeof window !== "undefined") {
+    globalHost.installWebSocketTap(root);
+    globalHost.installNavigationTap();
+    globalHost.installLocaleObserver();
+    globalHost.syncActiveThreadFromLocation();
+  }
+
+  root.T3CodePlugin = globalHost;
+  root.T3CodePluginHostFactory = {
+    createPluginHost,
+    resolveDictionaryLocale,
+    interpolate,
+  };
+})(typeof globalThis !== "undefined" ? globalThis : window);

@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import "../src/core/plugin-host.js";
+
+const { createPluginHost, resolveDictionaryLocale } = globalThis.T3CodePluginHostFactory;
+
+function makeMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  };
+}
+
+describe("T3CodePlugin Host", () => {
+  it("registers plugins, fans out RPC frames, and handles enable/disable lifecycle", () => {
+    const storage = makeMemoryStorage();
+    const host = createPluginHost({ storage, windowObj: null, documentObj: null });
+
+    const seenInbound = [];
+    const seenThreads = [];
+    let disposedCount = 0;
+
+    host.registerPlugin({
+      id: "sample",
+      name: "Sample Plugin",
+      description: "Test plugin",
+      setup(ctx) {
+        ctx.onRpcInbound((raw) => seenInbound.push(raw));
+        ctx.onThreadChange((id) => seenThreads.push(id));
+        return {
+          dispose() {
+            disposedCount += 1;
+          },
+        };
+      },
+    });
+
+    assert.equal(host.listPlugins().length, 1);
+    assert.equal(host.listPlugins()[0].active, true);
+
+    host.emitOutbound(
+      JSON.stringify({
+        _tag: "Request",
+        id: "1",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-xyz" },
+      })
+    );
+    host.emitInbound('{"_tag":"Chunk","requestId":"1","values":[]}');
+
+    assert.deepEqual(seenThreads, ["thread-xyz"]);
+    assert.equal(seenInbound.length, 1);
+    assert.equal(host.getActiveThreadId(), "thread-xyz");
+
+    // Disable should dispose and unsubscribe RPC listeners
+    host.setEnabled("sample", false);
+    assert.equal(disposedCount, 1);
+    assert.equal(host.listPlugins()[0].active, false);
+
+    host.emitInbound('{"_tag":"Chunk","requestId":"1","values":[]}');
+    assert.equal(seenInbound.length, 1);
+
+    // Re-enable should re-mount cleanly
+    host.setEnabled("sample", true);
+    assert.equal(host.listPlugins()[0].active, true);
+    host.emitInbound('{"_tag":"Chunk","requestId":"1","values":[]}');
+    assert.equal(seenInbound.length, 2);
+  });
+
+  it("follows T3 Code <html lang> automatically and supports manual locale override", () => {
+    const storage = makeMemoryStorage();
+    const fakeDoc = { documentElement: { lang: "zh-CN" } };
+    const host = createPluginHost({ storage, windowObj: null, documentObj: fakeDoc });
+
+    const dicts = {
+      en: { greeting: "Hello {name}" },
+      zh: { greeting: "你好 {name}" },
+      "zh-TW": { greeting: "哈囉 {name}" },
+      ja: { greeting: "こんにちは {name}" },
+    };
+
+    const t = host.createTranslator(dicts);
+    const changes = [];
+    host.onLocaleChange((locale) => changes.push(locale));
+
+    assert.equal(host.getLocalePreference(), "auto");
+    assert.equal(host.getLocale(), "zh-CN");
+    assert.equal(t("greeting", { name: "T3" }), "你好 T3");
+
+    // Simulate T3 Code switching language to Japanese in Settings
+    fakeDoc.documentElement.lang = "ja-JP";
+    host.syncLocaleFromHost();
+    assert.equal(host.getLocale(), "ja-JP");
+    assert.equal(t("greeting", { name: "T3" }), "こんにちは T3");
+    assert.deepEqual(changes, ["ja-JP"]);
+
+    // Manual override to Traditional Chinese
+    host.setLocalePreference("zh-TW");
+    assert.equal(host.getLocale(), "zh-TW");
+    assert.equal(t("greeting", { name: "T3" }), "哈囉 T3");
+
+    // Host change while overridden does not break override
+    fakeDoc.documentElement.lang = "en-US";
+    host.syncLocaleFromHost();
+    assert.equal(host.getLocale(), "zh-TW");
+    assert.equal(host.getDetectedLocale(), "en-US");
+
+    // Return to auto (Follow T3)
+    host.setLocalePreference("auto");
+    assert.equal(host.getLocale(), "en-US");
+    assert.equal(t("greeting", { name: "T3" }), "Hello T3");
+  });
+
+  it("resolves BCP-47 locale variants cleanly", () => {
+    const dicts = { en: {}, zh: {}, "zh-TW": {}, ja: {}, ko: {} };
+    assert.equal(resolveDictionaryLocale("zh-Hans-CN", dicts), "zh");
+    assert.equal(resolveDictionaryLocale("zh-Hant-HK", dicts), "zh-TW");
+    assert.equal(resolveDictionaryLocale("zh-TW", dicts), "zh-TW");
+    assert.equal(resolveDictionaryLocale("ja-JP", dicts), "ja");
+    assert.equal(resolveDictionaryLocale("ko-KR", dicts), "ko");
+    assert.equal(resolveDictionaryLocale("fr-FR", dicts), "en");
+  });
+});

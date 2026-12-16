@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import "../src/plugins/tool-profiler/tool-profiler-engine.js";
+import "../src/plugins/monitor/tool-profiler-engine.js";
 
 const {
   ToolProfilerStore,

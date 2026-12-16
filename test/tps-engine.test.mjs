@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import "../src/plugins/tps/tps-engine.js";
+import "../src/plugins/monitor/tps-engine.js";
 
 const {
   TpsStore,

@@ -1,0 +1,8 @@
+{
+  "id": "monitor",
+  "name": "T3 Monitor",
+  "version": "0.3.0",
+  "description": "All-in-one T3 Code monitor with toggleable TPS Monitor and Tool Profiler modules.",
+  "styles": ["monitor-plugin.css"],
+  "scripts": ["tps-engine.js", "tool-profiler-engine.js", "monitor-plugin.js"]
+}

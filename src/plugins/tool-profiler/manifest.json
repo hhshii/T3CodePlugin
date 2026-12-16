@@ -1,8 +1,0 @@
-{
-  "id": "tool-profiler",
-  "name": "Tool Profiler",
-  "version": "0.1.0",
-  "description": "Per-turn tool waterfall timeline, model vs. tool vs. human-wait breakdown, and slowest tool rankings.",
-  "styles": ["tool-profiler-plugin.css"],
-  "scripts": ["tool-profiler-engine.js", "tool-profiler-plugin.js"]
-}

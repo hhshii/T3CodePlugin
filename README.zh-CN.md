@@ -14,25 +14,28 @@
 
 T3CodePlugin 通过 T3 Code 官方的 **View → Use Custom Frontend…** 入口，在本机已安装的官方前端之上叠加一层轻量插件宿主与可扩展模块。它仅以只读方式监听 T3 Code 的原生 WebSocket RPC 事件流，不修改后端服务、数据库或 `.app` 安装包。
 
-## 内置插件
+## 内置一体化插件：T3 监控 (`src/plugins/monitor`)
 
-### TPS 监控 (`src/plugins/tps`)
+TPS 监控与工具耗时分析已合并为单一 **T3 Monitor** 插件，内置 **设置（Settings）** 标签页，可随时动态开启或关闭任意功能模块及悬浮条显示项（设置自动保存在 `localStorage`）。
+
+### TPS 监控模块
 
 - **实时与精确 TPS**。流式吐字阶段按中英文差异实时估算输出速度（标有 `~` / 估算），轮次结束后自动切换为服务端上报的精确 `turnTokenUsage.outputTokens`。
 - **首字耗时（TTFT）与纯解码速度**。等待首个 Token 期间实时计时（`TTFT 850ms…`），首字到达后锁定延迟，并同步展示扣除首字与工具等待后的纯解码速度。
 - **排除工具等待时间**。自动合并重叠的工具执行区间（终端命令、文件修改、MCP 调用等），将模型纯生成速度（**纯生成速度**）与端到端整体吞吐（**总速度**）清晰分开。
 - **模型速度历史**。跨会话按模型聚合平均 TPS、峰值 TPS、平均 TTFT、轮次数与累计输出 Token。
 
-### 工具耗时分析 (`src/plugins/tool-profiler`)
+### 工具耗时分析模块
 
 - **模型 / 工具 / 人工等待占比拆分**。自动合并并发工具区间，并把人工审批/输入等待（`approval_request`、`user_input_request`、`secret_request`）与工具本身耗时独立统计，一眼看清本轮慢在哪里。
 - **并发执行瀑布时间轴**。按相对时间轴展示终端命令、文件修改、搜索、MCP/动态工具、子代理与审批请求的起止与并行重叠，标注并行节省时长、运行中状态、失败（含非零 `exitCode`）与拒绝状态。
 - **慢工具与失败率排行**。支持按 **本轮 / 本会话 / 跨会话历史** 聚合工具调用次数、累计耗时、平均耗时、最慢单次与失败率。
 
-### 统一插件浮窗 (`src/core/plugin-hud.*`)
+### 内置设置与统一浮窗
 
-- **单一共享悬浮入口**。所有已启用插件共享同一个可拖拽悬浮胶囊与自适应弹出面板，支持滑块切换标签、插件实时启停、`Esc` 收起以及 `Option+T`（`Alt+T`）一键显隐。
-- **主题与多语言自动同步**。直接复用 T3 Code 的 CSS 变量，实时跟随浅色、深色及自定义配色主题；通过监听 `<html lang>` 自动跟随 T3 界面语言（支持简体中文、繁體中文、English、日本語、한국어），也支持在面板中手动切换。
+- **模块动态开关**。在 **设置** 页中通过开关实时启停 **TPS 监控** 或 **工具耗时分析**；关闭模块会同步卸载其标签页、悬浮条分段、定时器与 RPC 监听，无多余开销。
+- **悬浮条显示偏好**。可独立开关悬浮条中的 TTFT 与工具耗时摘要；支持拖拽定位、`Esc` 收起与 `Option+T`（`Alt+T`）一键显隐。
+- **主题与多语言自动同步**。直接复用 T3 Code 的 CSS 变量，实时跟随浅色、深色及自定义配色主题；通过监听 `<html lang>` 自动跟随 T3 界面语言（支持简体中文、繁體中文、English、日本語、한국어），也支持在设置页手动切换。
 
 ## 快速上手
 
@@ -87,11 +90,10 @@ node scripts/build.mjs --clean
 ### 目录结构
 
 - `src/core/plugin-host.js` — 公共插件宿主（WebSocket RPC 监听、线程追踪、语言同步、HUD 插槽注册与插件生命周期）。
-- `src/core/plugin-hud.js` & `plugin-hud.css` — 统一悬浮胶囊与面板底座、多插件标签栏及插件/语言设置页。
-- `src/plugins/tps/` — 内置 TPS 监控插件（`manifest.json`、`tps-engine.js`、`tps-plugin.js`、`tps-plugin.css`）。
-- `src/plugins/tool-profiler/` — 内置工具耗时分析插件（`manifest.json`、`tool-profiler-engine.js`、`tool-profiler-plugin.js`、`tool-profiler-plugin.css`）。
+- `src/core/plugin-hud.js` & `plugin-hud.css` — 统一悬浮胶囊与面板底座、多插件标签栏与开关样式。
+- `src/plugins/monitor/` — 一体化 **T3 Monitor** 插件（`manifest.json`、`tps-engine.js`、`tool-profiler-engine.js`、`monitor-plugin.js`、`monitor-plugin.css`）。
 - `scripts/build.mjs` — 零依赖 ASAR 解包与插件注入构建脚本，支持增量缓存与 watch 模式。
-- `test/` — 插件宿主、TPS 引擎与工具耗时分析引擎单元测试。
+- `test/` — 插件宿主、TPS 引擎、工具耗时分析引擎与动态模块设置单元测试。
 
 ## 反馈与交流
 

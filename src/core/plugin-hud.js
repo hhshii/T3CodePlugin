@@ -173,11 +173,16 @@
 
     function getAllTabs() {
       const registered = Host.listHudTabs();
+      const hasSettingsTab = registered.some((tab) => tab.role === "settings");
+      if (hasSettingsTab) {
+        return registered;
+      }
       return [
         ...registered,
         {
           id: PLUGINS_TAB_ID,
           order: 9999,
+          role: "settings",
           getLabel: () => t("tabPlugins"),
           getTitle: () => `⚡ ${t("panelTitle")}`,
         },
@@ -601,12 +606,8 @@
       });
     }
 
-    Host.subscribeHud((reason) => {
-      if (reason === "tabs") {
-        scheduleRender(true);
-      } else {
-        scheduleRender(false);
-      }
+    Host.subscribeHud(() => {
+      scheduleRender(false);
     });
     Host.subscribeRegistry(() => scheduleRender(false));
     Host.onLocaleChange(() => {

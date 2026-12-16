@@ -1,8 +1,0 @@
-{
-  "id": "tps",
-  "name": "TPS Monitor",
-  "version": "0.2.0",
-  "description": "Real-time and post-turn tokens/sec monitor with tool-wait exclusion and per-model speed history.",
-  "styles": ["tps-plugin.css"],
-  "scripts": ["tps-engine.js", "tps-plugin.js"]
-}

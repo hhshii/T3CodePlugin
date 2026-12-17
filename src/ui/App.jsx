@@ -292,9 +292,9 @@ export function App({ host, engine, store }) {
           if (existing) {
             if (
               existing.hostEl.parentElement !== pickerEl.parentElement ||
-              existing.hostEl.previousElementSibling !== pickerEl
+              existing.hostEl.nextElementSibling !== pickerEl
             ) {
-              pickerEl.insertAdjacentElement("afterend", existing.hostEl);
+              pickerEl.insertAdjacentElement("beforebegin", existing.hostEl);
               changed = true;
             }
             if (existing.explicitThreadId !== explicitThreadId) {
@@ -307,7 +307,7 @@ export function App({ host, engine, store }) {
             hostEl.setAttribute("data-t3p-mount", "model-inline");
             hostEl.className = "t3p-inline-host";
             hostEl.style.display = "none";
-            pickerEl.insertAdjacentElement("afterend", hostEl);
+            pickerEl.insertAdjacentElement("beforebegin", hostEl);
             map.set(pickerEl, {
               key,
               hostEl,

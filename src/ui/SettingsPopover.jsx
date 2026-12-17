@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { Settings2, Trash2 } from "lucide-react";
 import { LOCALE_OPTIONS } from "./i18n.js";
@@ -20,6 +20,29 @@ export function SettingsPopover({
   formatTps,
   formatTtft,
 }) {
+  const [draftMode, setDraftMode] = useState(hudMode);
+  const [draftLocale, setDraftLocale] = useState(localePref);
+
+  // Reset draft values whenever the popover opens or external prefs change while closed
+  useEffect(() => {
+    if (open) {
+      setDraftMode(hudMode);
+      setDraftLocale(localePref);
+    }
+  }, [open, hudMode, localePref]);
+
+  const hasChanges = draftMode !== hudMode || draftLocale !== localePref;
+
+  const handleSave = () => {
+    if (draftLocale !== localePref) {
+      onSelectLocale(draftLocale);
+    }
+    if (draftMode !== hudMode) {
+      onSelectHudMode(draftMode);
+    }
+    onOpenChange?.(false);
+  };
+
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       {trigger && <Popover.Trigger asChild>{trigger}</Popover.Trigger>}
@@ -41,39 +64,22 @@ export function SettingsPopover({
           </div>
 
           <div className="t3p-popover-section">
-            <div className="t3p-field-label">{t("displayMode")}</div>
-            <div className="t3p-segmented" role="radiogroup" aria-label={t("displayMode")}>
-              <span
-                className="t3p-segmented-thumb"
-                style={{
-                  transform:
-                    hudMode === "model-inline"
-                      ? "translate3d(100%, 0, 0)"
-                      : "translate3d(0%, 0, 0)",
-                }}
-                aria-hidden="true"
-              />
-              <button
-                type="button"
-                role="radio"
-                aria-checked={hudMode === "thread-details"}
-                className={`t3p-segmented-btn${hudMode === "thread-details" ? " is-active" : ""}`}
-                onClick={() => onSelectHudMode("thread-details")}
+            <div className="t3p-row-between">
+              <label className="t3p-field-label" htmlFor="t3p-mode-select">
+                {t("displayMode")}
+              </label>
+              <select
+                id="t3p-mode-select"
+                className="t3p-select"
+                value={draftMode}
+                onChange={(e) => setDraftMode(e.target.value)}
               >
-                {t("modeThreadDetails")}
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={hudMode === "model-inline"}
-                className={`t3p-segmented-btn${hudMode === "model-inline" ? " is-active" : ""}`}
-                onClick={() => onSelectHudMode("model-inline")}
-              >
-                {t("modeModelInline")}
-              </button>
+                <option value="thread-details">{t("modeThreadDetails")}</option>
+                <option value="model-inline">{t("modeModelInline")}</option>
+              </select>
             </div>
             <p className="t3p-field-hint">
-              {hudMode === "model-inline"
+              {draftMode === "model-inline"
                 ? t("modeModelInlineHint")
                 : t("modeThreadDetailsHint")}
             </p>
@@ -86,8 +92,8 @@ export function SettingsPopover({
             <select
               id="t3p-locale-select"
               className="t3p-select"
-              value={localePref}
-              onChange={(e) => onSelectLocale(e.target.value)}
+              value={draftLocale}
+              onChange={(e) => setDraftLocale(e.target.value)}
             >
               {LOCALE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -137,7 +143,17 @@ export function SettingsPopover({
           )}
 
           <div className="t3p-popover-footer">
-            <span>{t("shortcutHint")}</span>
+            <span className="t3p-shortcut-note">{t("shortcutHint")}</span>
+            <div className="t3p-footer-actions">
+              <button
+                type="button"
+                className="t3p-save-btn"
+                disabled={!hasChanges}
+                onClick={handleSave}
+              >
+                {t("save")}
+              </button>
+            </div>
           </div>
         </Popover.Content>
       </Popover.Portal>

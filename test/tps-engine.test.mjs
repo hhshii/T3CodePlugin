@@ -335,4 +335,128 @@ describe("TpsStore end-to-end RPC flow", () => {
     assert.equal(formatDuration(4250), "4.3s");
     assert.equal(formatModelName("anthropic/claude-opus-4-6"), "claude-opus-4-6");
   });
+
+  it("maintains a 100-point FIFO sliding window and isolates main vs side chat threads", () => {
+    let clock = Date.parse("2026-12-16T13:00:00.000Z");
+    const store = new TpsStore({ now: () => clock, autoSwitchOnSubscribe: false });
+    store.setActiveThreadId("thread-main");
+
+    // Subscribe main chat and side chat concurrently
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-main",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-main" },
+      })
+    );
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-side",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-side" },
+      })
+    );
+    // Side chat subscription must not hijack activeThreadId
+    assert.equal(store.activeThreadId, "thread-main");
+
+    // Start turns on both threads
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-main",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-main-1",
+                threadId: "thread-main",
+                ordinal: 1,
+                status: "running",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(clock).toISOString(),
+              },
+            },
+          },
+        ],
+      })
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-side",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-side-1",
+                threadId: "thread-side",
+                ordinal: 1,
+                status: "running",
+                model: "anthropic/claude-sonnet-4-6",
+                startedAt: new Date(clock).toISOString(),
+              },
+            },
+          },
+        ],
+      })
+    );
+
+    // Emit 120 buckets (500ms apart = 60s) on main thread, and 3 buckets on side thread
+    for (let i = 1; i <= 120; i++) {
+      clock += 500;
+      store.handleInboundMessage(
+        JSON.stringify({
+          _tag: "Chunk",
+          requestId: "req-main",
+          values: [
+            {
+              kind: "text-delta",
+              sequence: i + 1,
+              target: "message",
+              id: "msg-main",
+              chunk: "a".repeat(80),
+              occurredAt: new Date(clock).toISOString(),
+            },
+          ],
+        })
+      );
+      if (i <= 3) {
+        store.handleInboundMessage(
+          JSON.stringify({
+            _tag: "Chunk",
+            requestId: "req-side",
+            values: [
+              {
+                kind: "text-delta",
+                sequence: i + 1,
+                target: "message",
+                id: "msg-side",
+                chunk: "b".repeat(200),
+                occurredAt: new Date(clock).toISOString(),
+              },
+            ],
+          })
+        );
+      }
+    }
+
+    const mainSummary = store.getThreadSummary("thread-main");
+    const sideSummary = store.getThreadSummary("thread-side");
+    assert.equal(mainSummary.currentTurn.model, "gemini-4-neon");
+    assert.equal(sideSummary.currentTurn.model, "claude-sonnet-4-6");
+    // Sliding window capped at 100 points and oldest bins evicted
+    assert.equal(mainSummary.currentTurn.tpsSeries.length, 100);
+    assert.ok(mainSummary.currentTurn.tpsSeries[0].elapsedSec >= 9);
+    assert.ok(mainSummary.currentTurn.tpsSeries[99].elapsedSec >= 59);
+    // Side chat retains its own independent token count
+    assert.equal(sideSummary.currentTurn.outputTokens, 150);
+  });
 });

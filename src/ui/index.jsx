@@ -21,6 +21,7 @@ import "./styles.css";
     setup(ctx) {
       const store = new Engine.TpsStore({
         storage: ctx.storage,
+        autoSwitchOnSubscribe: false,
       });
 
       const initialThreadId = ctx.getActiveThreadId();
@@ -49,8 +50,11 @@ import "./styles.css";
       globalThis.__T3_TPS__ = {
         store,
         engine: Engine,
-        getSummary: () => store.getThreadSummary(),
+        host: ctx.host,
+        getSummary: (threadId) => store.getThreadSummary(threadId),
         getLeaderboard: () => store.getModelLeaderboard(),
+        getMode: () => ctx.host.getHudMode(),
+        setMode: (mode) => ctx.host.setHudMode(mode),
       };
 
       let reactRoot = null;

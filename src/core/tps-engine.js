@@ -45,7 +45,7 @@
   const SPARK_BUCKET_MS = 350;
   const SPARK_MAX_BINS = 12;
   const SERIES_BASE_BUCKET_MS = 450;
-  const SERIES_MAX_BINS = 80;
+  const SERIES_MAX_BINS = 100;
 
   function parseTimestampMs(value) {
     if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -286,7 +286,7 @@
 
       const points = [];
       const firstAt = Math.max(startMs, firstTokenAtMs ?? rawBins[0].atMs);
-      if (firstAt - startMs >= 200) {
+      if (!turn.seriesTrimmed && firstAt - startMs >= 200) {
         points.push({
           elapsedSec: 0,
           tps: 0,
@@ -353,6 +353,10 @@
           cumulativeTokens: 0,
           phase: "gen",
         });
+      }
+
+      if (points.length > SERIES_MAX_BINS) {
+        return points.slice(points.length - SERIES_MAX_BINS);
       }
 
       return points;
@@ -641,6 +645,7 @@
     constructor(options = {}) {
       this.now = typeof options.now === "function" ? options.now : () => Date.now();
       this.storage = options.storage !== undefined ? options.storage : null;
+      this.autoSwitchOnSubscribe = options.autoSwitchOnSubscribe !== false;
       this.threads = new Map();
       this.requestToThread = new Map();
       this.activeThreadId = null;
@@ -791,6 +796,7 @@
           sparkBins: [],
           seriesBins: [],
           seriesBucketMs: SERIES_BASE_BUCKET_MS,
+          seriesTrimmed: false,
           firstTokenAtMs: null,
           firstSeenAtMs: nowMs,
           lastUpdatedAtMs: nowMs,
@@ -1030,7 +1036,7 @@
           bins.splice(0, bins.length - SPARK_MAX_BINS);
         }
       }
-      // Maintain bounded time-series curve bins (auto-merges 2x if turn runs long)
+      // Maintain rolling FIFO time-series window (drops oldest once > SERIES_MAX_BINS)
       const sBucketMs = turn.seriesBucketMs || SERIES_BASE_BUCKET_MS;
       const sBucketId = Math.floor(atMs / sBucketMs);
       const sBins = turn.seriesBins;
@@ -1047,27 +1053,8 @@
           cumulativeTokens: turn.estimatedTokens,
         });
         if (sBins.length > SERIES_MAX_BINS) {
-          const nextBucketMs = sBucketMs * 2;
-          const merged = [];
-          for (let i = 0; i < sBins.length; i++) {
-            const b = sBins[i];
-            const nextId = Math.floor(b.atMs / nextBucketMs);
-            if (merged.length > 0 && merged[merged.length - 1].bucketId === nextId) {
-              const prev = merged[merged.length - 1];
-              prev.tokens += b.tokens;
-              prev.atMs = b.atMs;
-              prev.cumulativeTokens = b.cumulativeTokens;
-            } else {
-              merged.push({
-                bucketId: nextId,
-                atMs: b.atMs,
-                tokens: b.tokens,
-                cumulativeTokens: b.cumulativeTokens,
-              });
-            }
-          }
-          turn.seriesBins = merged;
-          turn.seriesBucketMs = nextBucketMs;
+          sBins.splice(0, sBins.length - SERIES_MAX_BINS);
+          turn.seriesTrimmed = true;
         }
       }
       // Amortized O(1) prune of samples older than 2x rolling window
@@ -1181,7 +1168,10 @@
               tag === "peerLinks.subscribeThread")
           ) {
             this.requestToThread.set(String(msg.id), threadId);
-            if (tag === "orchestration.subscribeThread" || tag === "peerLinks.subscribeThread") {
+            if (
+              (tag === "orchestration.subscribeThread" || tag === "peerLinks.subscribeThread") &&
+              (this.autoSwitchOnSubscribe || !this.activeThreadId)
+            ) {
               this.activeThreadId = threadId;
               this._emit();
             }

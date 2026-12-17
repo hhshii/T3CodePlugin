@@ -536,6 +536,7 @@
       let messages = null;
       if (isMonitorRelevantOutbound(raw)) {
         messages = parseJsonMessages(raw);
+        const urlThreadId = extractThreadIdFromLocation();
         for (let i = 0; i < messages.length; i++) {
           const msg = messages[i];
           if (
@@ -545,7 +546,13 @@
             typeof msg.payload.threadId === "string" &&
             (msg.tag === "orchestration.subscribeThread" || msg.tag === "peerLinks.subscribeThread")
           ) {
-            setActiveThreadId(msg.payload.threadId);
+            const subThreadId = msg.payload.threadId;
+            knownThreads.add(subThreadId);
+            if (urlThreadId) {
+              setActiveThreadId(urlThreadId);
+            } else {
+              setActiveThreadId(subThreadId);
+            }
           }
         }
       }
@@ -574,8 +581,9 @@
       }
     }
 
-    function syncActiveThreadFromLocation() {
-      if (!win || !win.location) return;
+    function extractThreadIdFromLocation() {
+      if (!win || !win.location) return null;
+      if (win.location.protocol === "file:") return null;
       try {
         const segments = (win.location.pathname || "")
           .split("/")
@@ -584,12 +592,19 @@
         for (let i = segments.length - 1; i >= 0; i--) {
           const seg = segments[i];
           if (knownThreads.has(seg) || UUID_RE.test(seg)) {
-            setActiveThreadId(seg);
-            return;
+            return seg;
           }
         }
       } catch {
         // Ignore URL decode errors
+      }
+      return null;
+    }
+
+    function syncActiveThreadFromLocation() {
+      const threadId = extractThreadIdFromLocation();
+      if (threadId) {
+        setActiveThreadId(threadId);
       }
     }
 
@@ -863,6 +878,10 @@
       listPlugins,
       getActiveThreadId: () => activeThreadId,
       setActiveThreadId,
+      onThreadChange(fn) {
+        threadChangeListeners.add(fn);
+        return () => threadChangeListeners.delete(fn);
+      },
       getHudMode: () => hudMode,
       setHudMode,
       onHudModeChange(fn) {

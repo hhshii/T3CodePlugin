@@ -104,7 +104,9 @@ export function TpsCurveChart({
     }
 
     const smoothed = smoothSeriesPoints(series);
-    const maxSec = Math.max(0.5, smoothed[smoothed.length - 1].elapsedSec || 0.5);
+    const minSec = Math.max(0, smoothed[0].elapsedSec || 0);
+    const maxSec = Math.max(minSec + 0.5, smoothed[smoothed.length - 1].elapsedSec || minSec + 0.5);
+    const spanSec = Math.max(0.5, maxSec - minSec);
     let smoothedPeak = rawPeak;
     for (let i = 0; i < smoothed.length; i++) {
       if (smoothed[i].tps > smoothedPeak) smoothedPeak = smoothed[i].tps;
@@ -119,8 +121,8 @@ export function TpsCurveChart({
       const ratioX =
         smoothed.length === 1
           ? 0.5
-          : maxSec > 0
-            ? Math.max(0, Math.min(1, pt.elapsedSec / maxSec))
+          : spanSec > 0
+            ? Math.max(0, Math.min(1, (pt.elapsedSec - minSec) / spanSec))
             : idx / (smoothed.length - 1);
       const ratioY = Math.max(0, Math.min(1, pt.tps / yMax));
       return {
@@ -144,6 +146,7 @@ export function TpsCurveChart({
       areaPath,
       avgY,
       peakY,
+      minSec,
       maxSec,
       peakTps,
       baselineY,
@@ -271,7 +274,7 @@ export function TpsCurveChart({
       </div>
 
       <div className="t3p-chart-axis t3p-mono">
-        <span>0s</span>
+        <span>{chart.minSec < 0.05 ? "0s" : formatSec(chart.minSec)}</span>
         <span>{formatSec(chart.maxSec)}</span>
       </div>
     </div>

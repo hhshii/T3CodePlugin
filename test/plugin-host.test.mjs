@@ -234,4 +234,38 @@ describe("T3CodePlugin Host", () => {
     assert.ok(Array.isArray(received[1].parsed));
     assert.equal(received[1].parsed[0].values[0].kind, "text-delta");
   });
+
+  it("locks activeThreadId to the URL main thread so side-chat subscribeThread does not hijack it", () => {
+    const mainId = "11111111-1111-4111-8111-111111111111";
+    const sideId = "22222222-2222-4222-8222-222222222222";
+    const storage = makeMemoryStorage();
+    const fakeWin = {
+      location: { pathname: `/threads/${mainId}` },
+      history: { pushState() {}, replaceState() {} },
+      addEventListener() {},
+    };
+    const host = createPluginHost({ storage, windowObj: fakeWin, documentObj: null });
+    host.syncActiveThreadFromLocation?.();
+
+    host.emitOutbound(
+      JSON.stringify({
+        _tag: "Request",
+        id: "1",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: mainId },
+      })
+    );
+    assert.equal(host.getActiveThreadId(), mainId);
+
+    // Side chat subscribes to its own threadId while URL stays on mainId
+    host.emitOutbound(
+      JSON.stringify({
+        _tag: "Request",
+        id: "2",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: sideId },
+      })
+    );
+    assert.equal(host.getActiveThreadId(), mainId);
+  });
 });

@@ -13,6 +13,7 @@
  *   node scripts/build.mjs --watch   # Watch src/ and auto-rebuild dist/
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -159,12 +160,14 @@ async function bundleAndInject({ cacheBust = "", minify = true } = {}) {
   fs.mkdirSync(coreOutDir, { recursive: true });
   fs.mkdirSync(uiOutDir, { recursive: true });
 
-  const suffix = cacheBust ? `?v=${cacheBust}` : "";
-  const tags = ["    <!-- T3CodePlugin Host & React UI (injected before app bootstrap) -->"];
-
+  const hash = crypto.createHash("sha1");
+  const coreTags = [];
   for (const script of CORE_SCRIPTS) {
-    fs.copyFileSync(path.join(CORE_DIR, script), path.join(coreOutDir, script));
-    tags.push(`    <script src="/t3-plugin/core/${script}${suffix}"></script>`);
+    const srcPath = path.join(CORE_DIR, script);
+    const buf = fs.readFileSync(srcPath);
+    hash.update(buf);
+    fs.copyFileSync(srcPath, path.join(coreOutDir, script));
+    coreTags.push(script);
   }
 
   await esbuild.build({
@@ -180,7 +183,20 @@ async function bundleAndInject({ cacheBust = "", minify = true } = {}) {
     },
   });
 
-  if (fs.existsSync(path.join(uiOutDir, "t3-plugin-ui.css"))) {
+  const uiJsPath = path.join(uiOutDir, "t3-plugin-ui.js");
+  const uiCssPath = path.join(uiOutDir, "t3-plugin-ui.css");
+  if (fs.existsSync(uiJsPath)) hash.update(fs.readFileSync(uiJsPath));
+  if (fs.existsSync(uiCssPath)) hash.update(fs.readFileSync(uiCssPath));
+
+  const buildTag = cacheBust || hash.digest("hex").slice(0, 10);
+  const suffix = `?v=${buildTag}`;
+  const tags = ["    <!-- T3CodePlugin Host & React UI (injected before app bootstrap) -->"];
+
+  for (const script of coreTags) {
+    tags.push(`    <script src="/t3-plugin/core/${script}${suffix}"></script>`);
+  }
+
+  if (fs.existsSync(uiCssPath)) {
     tags.push(`    <link rel="stylesheet" href="/t3-plugin/ui/t3-plugin-ui.css${suffix}" />`);
   }
   tags.push(`    <script defer src="/t3-plugin/ui/t3-plugin-ui.js${suffix}"></script>`);

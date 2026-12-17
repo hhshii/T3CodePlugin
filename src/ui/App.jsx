@@ -5,42 +5,60 @@ import { ThreadDetailsCard } from "./ThreadDetailsCard.jsx";
 import { ModelInlineBadge } from "./ModelInlineBadge.jsx";
 import { SettingsPopover } from "./SettingsPopover.jsx";
 
+const TAIL_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isElementVisible(el) {
   if (!el || !el.isConnected) return false;
-  if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
   if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("hidden")) return false;
   const style = window.getComputedStyle(el);
   if (style.display === "none" || style.visibility === "hidden") {
     return false;
   }
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
   return true;
 }
 
-function findVisibleElement(selector) {
-  const nodes = document.querySelectorAll(selector);
-  for (const el of nodes) {
-    if (isElementVisible(el)) return el;
+function extractDetailsThreadId(card) {
+  const focusHost = card.closest("[data-workspace-focus-key]");
+  if (focusHost) {
+    const key = focusHost.getAttribute("data-workspace-focus-key") || "";
+    if (key.startsWith("details:")) {
+      const rest = key.slice("details:".length);
+      const uuidMatch = rest.match(TAIL_UUID_RE);
+      if (uuidMatch) return uuidMatch[0];
+      const lastColon = rest.lastIndexOf(":");
+      if (lastColon !== -1 && lastColon < rest.length - 1) {
+        return rest.slice(lastColon + 1);
+      }
+      if (rest) return rest;
+    }
+  }
+  const sidePane = card.closest("[data-side-chat-pane]");
+  if (sidePane) {
+    const sideId = (sidePane.getAttribute("data-side-chat-pane") || "").trim();
+    if (sideId) return sideId;
   }
   return null;
 }
 
-function findThreadDetailsTarget() {
-  const cards = document.querySelectorAll("[data-thread-details-card]");
-  let hiddenCard = null;
-  let card = null;
-  for (const el of cards) {
-    if (isElementVisible(el)) {
-      card = el;
-      break;
-    }
-    if (!hiddenCard && el.isConnected) {
-      hiddenCard = el;
-    }
+function extractModelPickerThreadId(picker) {
+  const sidePane = picker.closest("[data-side-chat-pane]");
+  if (sidePane) {
+    const sideId = (sidePane.getAttribute("data-side-chat-pane") || "").trim();
+    if (sideId) return sideId;
   }
-  if (!card) {
-    return hiddenCard ? { card: hiddenCard, container: null, visible: false } : null;
+  const mainDetails = document.querySelector(
+    '[data-thread-details-panel="inline"][data-workspace-focus-key^="details:"]'
+  );
+  if (mainDetails) {
+    const extracted = extractDetailsThreadId(mainDetails);
+    if (extracted) return extracted;
   }
+  return null;
+}
 
+function resolveDetailsContainer(card) {
   const viewport =
     card.querySelector('[data-slot="scroll-area-viewport"]') ||
     card.querySelector("[data-base-ui-scroll-area-viewport]") ||
@@ -62,38 +80,54 @@ function findThreadDetailsTarget() {
       container = nonPluginChildren[0];
     }
   }
-  return { card, container, visible: true };
+  return container;
 }
 
-function findModelPickerElement() {
-  return (
-    findVisibleElement("[data-chat-provider-model-picker]") ||
-    findVisibleElement('[data-chat-provider-unavailable="true"]')
+function collectVisibleModelPickers() {
+  const primary = Array.from(document.querySelectorAll("[data-chat-provider-model-picker]")).filter(
+    isElementVisible
   );
+  const unavailable = Array.from(
+    document.querySelectorAll('[data-chat-provider-unavailable="true"]')
+  ).filter(isElementVisible);
+
+  // Avoid mounting twice in the same composer footer if both nodes exist
+  const usedParents = new Set(primary.map((el) => el.parentElement).filter(Boolean));
+  const combined = [...primary];
+  for (const el of unavailable) {
+    if (el.parentElement && !usedParents.has(el.parentElement)) {
+      combined.push(el);
+      usedParents.add(el.parentElement);
+    }
+  }
+  return combined;
 }
 
 export function App({ host, engine, store }) {
-  const [tick, setTick] = useState(0);
+  const [, setTick] = useState(0);
   const [hudMode, setHudMode] = useState(() => host.getHudMode());
   const [locale, setLocale] = useState(() => host.getLocale());
   const [localePref, setLocalePref] = useState(() => host.getLocalePreference());
   const [detectedLocale, setDetectedLocale] = useState(() => host.getDetectedLocale());
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mainThreadId, setMainThreadId] = useState(() => host.getActiveThreadId());
+  const [openSettingsKey, setOpenSettingsKey] = useState(null);
 
-  const [detailsMount, setDetailsMount] = useState(null);
-  const [inlineMount, setInlineMount] = useState(null);
-  const detailsMountRef = useRef(null);
-  const inlineMountRef = useRef(null);
+  const [detailsMounts, setDetailsMounts] = useState([]);
+  const [inlineMounts, setInlineMounts] = useState([]);
+
+  const detailsMapRef = useRef(new Map());
+  const inlineMapRef = useRef(new Map());
+  const mountSeqRef = useRef(0);
 
   const t = useMemo(() => host.createTranslator(MESSAGES), [host, locale]);
 
-  // Subscribe to store, locale, and HUD mode updates
+  // Subscribe to store, thread navigation, locale, and HUD mode updates
   useEffect(() => {
     const bump = () => setTick((v) => v + 1);
     const unsubStore = store.subscribe(bump);
     const unsubMode = host.onHudModeChange((nextMode) => {
       setHudMode(nextMode);
-      setSettingsOpen(false);
+      setOpenSettingsKey(null);
     });
     const unsubLocale = host.onLocaleChange((nextLocale, meta) => {
       setLocale(nextLocale);
@@ -105,65 +139,67 @@ export function App({ host, engine, store }) {
         setDetectedLocale(host.getDetectedLocale());
       }
     });
+    const unsubThread =
+      typeof host.onThreadChange === "function"
+        ? host.onThreadChange((nextThreadId) => setMainThreadId(nextThreadId))
+        : () => {};
+
     return () => {
       unsubStore();
       unsubMode();
       unsubLocale();
+      unsubThread();
     };
   }, [host, store]);
 
-  const summary = store.getThreadSummary();
-  const turn = summary.currentTurn;
-  const isRunning = Boolean(turn && turn.isRunning);
-  const leaderboard = store.getModelLeaderboard();
-
-  // Live 180ms tick while generating so elapsed time, TTFT, and curve stay silky
-  useEffect(() => {
-    if (!isRunning) return;
-    const timer = setInterval(() => setTick((v) => v + 1), 180);
-    return () => clearInterval(timer);
-  }, [isRunning]);
-
-  // Option+T (Alt+T) opens Settings from anywhere (critical when model-inline is idle/hidden)
-  useEffect(() => {
-    const onKeyDown = (e) => {
-      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyT") {
-        e.preventDefault();
-        setSettingsOpen((prev) => !prev);
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
-
-  // Manage portal mount target in T3 Code's DOM depending on active mode
+  // Manage multi-instance portal targets (main chat + side chat independently)
   useEffect(() => {
     let rafId = null;
-    let observedCard = null;
     let cardResizeObserver = null;
+    const observedCards = new Set();
 
-    const disconnectCardObserver = () => {
+    const syncObservedCards = (cards) => {
+      if (typeof ResizeObserver !== "function") return;
+      if (!cardResizeObserver) {
+        cardResizeObserver = new ResizeObserver(scheduleSync);
+      }
+      const nextSet = new Set(cards);
+      for (const el of observedCards) {
+        if (!nextSet.has(el)) {
+          cardResizeObserver.unobserve(el);
+          observedCards.delete(el);
+        }
+      }
+      for (const el of nextSet) {
+        if (!observedCards.has(el)) {
+          cardResizeObserver.observe(el);
+          observedCards.add(el);
+        }
+      }
+    };
+
+    const cleanupAllDetails = () => {
       if (cardResizeObserver) {
         cardResizeObserver.disconnect();
         cardResizeObserver = null;
       }
-      observedCard = null;
-    };
-
-    const cleanupDetailsMount = () => {
-      disconnectCardObserver();
-      if (detailsMountRef.current) {
-        detailsMountRef.current.remove();
-        detailsMountRef.current = null;
-        setDetailsMount(null);
+      observedCards.clear();
+      if (detailsMapRef.current.size > 0) {
+        for (const entry of detailsMapRef.current.values()) {
+          entry.hostEl.remove();
+        }
+        detailsMapRef.current.clear();
+        setDetailsMounts([]);
       }
     };
 
-    const cleanupInlineMount = () => {
-      if (inlineMountRef.current) {
-        inlineMountRef.current.remove();
-        inlineMountRef.current = null;
-        setInlineMount(null);
+    const cleanupAllInline = () => {
+      if (inlineMapRef.current.size > 0) {
+        for (const entry of inlineMapRef.current.values()) {
+          entry.hostEl.remove();
+        }
+        inlineMapRef.current.clear();
+        setInlineMounts([]);
       }
     };
 
@@ -171,78 +207,128 @@ export function App({ host, engine, store }) {
       if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
-        syncMount();
+        syncMounts();
       });
     };
 
-    const observeDetailsCard = (card) => {
-      if (observedCard === card) return;
-      disconnectCardObserver();
-      if (!card || typeof ResizeObserver !== "function") return;
-      observedCard = card;
-      cardResizeObserver = new ResizeObserver(scheduleSync);
-      cardResizeObserver.observe(card);
-    };
-
-    const syncMount = () => {
+    const syncMounts = () => {
       if (hudMode === "thread-details") {
-        cleanupInlineMount();
-        const target = findThreadDetailsTarget();
-        if (!target) {
-          if (detailsMountRef.current || observedCard) {
-            cleanupDetailsMount();
-            setSettingsOpen(false);
+        cleanupAllInline();
+        const allCards = Array.from(document.querySelectorAll("[data-thread-details-card]")).filter(
+          (el) => el.isConnected
+        );
+        syncObservedCards(allCards);
+
+        const visibleCards = new Set(allCards.filter(isElementVisible));
+        const map = detailsMapRef.current;
+        let changed = false;
+
+        for (const [cardEl, entry] of map.entries()) {
+          if (!visibleCards.has(cardEl)) {
+            entry.hostEl.remove();
+            map.delete(cardEl);
+            changed = true;
           }
-          return;
         }
-        observeDetailsCard(target.card);
-        if (!target.visible || !target.container) {
-          if (detailsMountRef.current) {
-            detailsMountRef.current.remove();
-            detailsMountRef.current = null;
-            setDetailsMount(null);
-            setSettingsOpen(false);
+
+        for (const cardEl of visibleCards) {
+          const containerEl = resolveDetailsContainer(cardEl);
+          const explicitThreadId = extractDetailsThreadId(cardEl);
+          const existing = map.get(cardEl);
+
+          if (existing) {
+            if (existing.hostEl.parentElement !== containerEl) {
+              containerEl.appendChild(existing.hostEl);
+              existing.containerEl = containerEl;
+              changed = true;
+            }
+            if (existing.explicitThreadId !== explicitThreadId) {
+              existing.explicitThreadId = explicitThreadId;
+              changed = true;
+            }
+          } else {
+            const key = `details-${++mountSeqRef.current}`;
+            const hostEl = document.createElement("div");
+            hostEl.setAttribute("data-t3p-mount", "thread-details");
+            hostEl.className = "t3p-details-host";
+            containerEl.appendChild(hostEl);
+            map.set(cardEl, {
+              key,
+              hostEl,
+              cardEl,
+              containerEl,
+              explicitThreadId,
+            });
+            changed = true;
           }
-          return;
         }
-        if (detailsMountRef.current && detailsMountRef.current.parentElement === target.container) {
-          return;
+
+        if (changed) {
+          const nextList = Array.from(map.values()).map((e) => ({ ...e }));
+          setDetailsMounts(nextList);
+          setOpenSettingsKey((prev) =>
+            prev && prev !== "fallback" && !nextList.some((m) => m.key === prev) ? null : prev
+          );
         }
-        cleanupDetailsMount();
-        observeDetailsCard(target.card);
-        const hostEl = document.createElement("div");
-        hostEl.setAttribute("data-t3p-mount", "thread-details");
-        hostEl.className = "t3p-details-host";
-        target.container.appendChild(hostEl);
-        detailsMountRef.current = hostEl;
-        setDetailsMount(hostEl);
       } else {
-        cleanupDetailsMount();
-        const picker = findModelPickerElement();
-        if (!picker || !picker.parentElement) {
-          if (inlineMountRef.current) {
-            cleanupInlineMount();
+        cleanupAllDetails();
+        const visiblePickers = new Set(collectVisibleModelPickers());
+        const map = inlineMapRef.current;
+        let changed = false;
+
+        for (const [pickerEl, entry] of map.entries()) {
+          if (!visiblePickers.has(pickerEl) || !pickerEl.parentElement) {
+            entry.hostEl.remove();
+            map.delete(pickerEl);
+            changed = true;
           }
-          return;
         }
-        if (
-          inlineMountRef.current &&
-          inlineMountRef.current.parentElement === picker.parentElement &&
-          inlineMountRef.current.previousElementSibling === picker
-        ) {
-          return;
+
+        for (const pickerEl of visiblePickers) {
+          if (!pickerEl.parentElement) continue;
+          const explicitThreadId = extractModelPickerThreadId(pickerEl);
+          const existing = map.get(pickerEl);
+
+          if (existing) {
+            if (
+              existing.hostEl.parentElement !== pickerEl.parentElement ||
+              existing.hostEl.previousElementSibling !== pickerEl
+            ) {
+              pickerEl.insertAdjacentElement("afterend", existing.hostEl);
+              changed = true;
+            }
+            if (existing.explicitThreadId !== explicitThreadId) {
+              existing.explicitThreadId = explicitThreadId;
+              changed = true;
+            }
+          } else {
+            const key = `inline-${++mountSeqRef.current}`;
+            const hostEl = document.createElement("span");
+            hostEl.setAttribute("data-t3p-mount", "model-inline");
+            hostEl.className = "t3p-inline-host";
+            hostEl.style.display = "none";
+            pickerEl.insertAdjacentElement("afterend", hostEl);
+            map.set(pickerEl, {
+              key,
+              hostEl,
+              pickerEl,
+              explicitThreadId,
+            });
+            changed = true;
+          }
         }
-        cleanupInlineMount();
-        const hostEl = document.createElement("span");
-        hostEl.setAttribute("data-t3p-mount", "model-inline");
-        hostEl.className = "t3p-inline-host";
-        picker.insertAdjacentElement("afterend", hostEl);
-        inlineMountRef.current = hostEl;
-        setInlineMount(hostEl);
+
+        if (changed) {
+          const nextList = Array.from(map.values()).map((e) => ({ ...e }));
+          setInlineMounts(nextList);
+          setOpenSettingsKey((prev) =>
+            prev && prev !== "fallback" && !nextList.some((m) => m.key === prev) ? null : prev
+          );
+        }
       }
     };
 
-    syncMount();
+    syncMounts();
 
     const observer =
       typeof MutationObserver === "function" && document.body
@@ -253,29 +339,87 @@ export function App({ host, engine, store }) {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["hidden", "aria-hidden", "data-state", "style", "class"],
+        attributeFilter: [
+          "hidden",
+          "aria-hidden",
+          "data-state",
+          "style",
+          "class",
+          "data-workspace-focus-key",
+          "data-side-chat-pane",
+        ],
       });
     }
 
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (observer) observer.disconnect();
-      cleanupDetailsMount();
-      cleanupInlineMount();
+      cleanupAllDetails();
+      cleanupAllInline();
     };
   }, [hudMode]);
 
-  // Hide inline mount completely (0px width + 0px flex gap) when idle in model-inline mode
-  const inlineHasContent =
-    hudMode === "model-inline" &&
-    (Boolean(turn && turn.isRunning && (turn.displayTps > 0 || turn.ttftPending)) || settingsOpen);
+  const fallbackThreadId = mainThreadId || store.activeThreadId || null;
+
+  // Resolve per-mount summaries so main chat and side chat never mix data
+  const resolvedDetails = detailsMounts.map((mount) => {
+    const threadId = mount.explicitThreadId || fallbackThreadId;
+    const summary = store.getThreadSummary(threadId);
+    return { mount, threadId, turn: summary.currentTurn };
+  });
+
+  const resolvedInline = inlineMounts.map((mount) => {
+    const threadId = mount.explicitThreadId || fallbackThreadId;
+    const summary = store.getThreadSummary(threadId);
+    const turn = summary.currentTurn;
+    const isSettingsOpen = openSettingsKey === mount.key;
+    const hasContent =
+      Boolean(turn && turn.isRunning && (turn.displayTps > 0 || turn.ttftPending)) ||
+      isSettingsOpen;
+    return { mount, threadId, turn, isSettingsOpen, hasContent };
+  });
+
+  // Toggle each inline mount's DOM visibility independently (0px width & 0px gap when idle)
+  useEffect(() => {
+    for (const item of resolvedInline) {
+      item.mount.hostEl.style.display = item.hasContent ? "inline-flex" : "none";
+    }
+  });
+
+  // Live 180ms tick while ANY mounted thread (main or side chat) is actively generating
+  const anyRunning =
+    hudMode === "thread-details"
+      ? resolvedDetails.some((item) => Boolean(item.turn && item.turn.isRunning))
+      : resolvedInline.some((item) => Boolean(item.turn && item.turn.isRunning));
 
   useEffect(() => {
-    if (!inlineMountRef.current) return;
-    inlineMountRef.current.style.display = inlineHasContent ? "inline-flex" : "none";
-  }, [inlineHasContent, inlineMount]);
+    if (!anyRunning) return;
+    const timer = setInterval(() => setTick((v) => v + 1), 180);
+    return () => clearInterval(timer);
+  }, [anyRunning]);
 
-  const sharedSettingsProps = {
+  // Option+T (Alt+T) opens Settings on the primary mounted anchor (or fallback anchor)
+  const activeMountsRef = useRef([]);
+  activeMountsRef.current = hudMode === "thread-details" ? detailsMounts : inlineMounts;
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyT") {
+        e.preventDefault();
+        setOpenSettingsKey((prev) => {
+          if (prev) return null;
+          const mounts = activeMountsRef.current;
+          return mounts.length > 0 ? mounts[0].key : "fallback";
+        });
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const leaderboard = store.getModelLeaderboard();
+
+  const sharedSettingsBase = {
     hudMode,
     onSelectHudMode: (next) => host.setHudMode(next),
     localePref,
@@ -283,32 +427,45 @@ export function App({ host, engine, store }) {
     onSelectLocale: (pref) => host.setLocalePreference(pref),
     leaderboard,
     onClearHistory: () => store.clearHistory(),
-    settingsOpen,
-    onSettingsOpenChange: setSettingsOpen,
     t,
     engine,
   };
 
-  // Fallback anchor when user presses Option+T while neither target is mounted on screen
-  const hasActiveAnchor =
-    (hudMode === "thread-details" && Boolean(detailsMount)) ||
-    (hudMode === "model-inline" && Boolean(inlineMount));
-
   return (
     <>
       {hudMode === "thread-details" &&
-        detailsMount &&
-        createPortal(<ThreadDetailsCard turn={turn} {...sharedSettingsProps} />, detailsMount)}
+        resolvedDetails.map(({ mount, turn }) =>
+          createPortal(
+            <ThreadDetailsCard
+              turn={turn}
+              {...sharedSettingsBase}
+              settingsOpen={openSettingsKey === mount.key}
+              onSettingsOpenChange={(open) => setOpenSettingsKey(open ? mount.key : null)}
+            />,
+            mount.hostEl,
+            mount.key
+          )
+        )}
 
       {hudMode === "model-inline" &&
-        inlineMount &&
-        createPortal(<ModelInlineBadge turn={turn} {...sharedSettingsProps} />, inlineMount)}
+        resolvedInline.map(({ mount, turn, isSettingsOpen }) =>
+          createPortal(
+            <ModelInlineBadge
+              turn={turn}
+              {...sharedSettingsBase}
+              settingsOpen={isSettingsOpen}
+              onSettingsOpenChange={(open) => setOpenSettingsKey(open ? mount.key : null)}
+            />,
+            mount.hostEl,
+            mount.key
+          )
+        )}
 
-      {!hasActiveAnchor && settingsOpen && (
+      {openSettingsKey === "fallback" && (
         <div className="t3p-fallback-anchor">
           <SettingsPopover
-            open={settingsOpen}
-            onOpenChange={setSettingsOpen}
+            open
+            onOpenChange={(open) => setOpenSettingsKey(open ? "fallback" : null)}
             side="top"
             align="end"
             hudMode={hudMode}

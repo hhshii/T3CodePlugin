@@ -192,10 +192,12 @@ export interface HistoryTurnEntry {
   model: string;
   outputTokens: number;
   genMs: number;
+  decodeMs?: number | null;
   wallMs: number;
   toolWaitMs: number;
   ttftMs: number | null;
   genTps: number;
+  decodeTps?: number;
   wallTps: number;
   isEstimated: boolean;
   completedAtMs: number;

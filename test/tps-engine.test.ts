@@ -212,6 +212,7 @@ describe("TpsStore end-to-end RPC flow", () => {
     expect(doneTurn.ttftMs).toBe(1000);
     expect(doneTurn.decodeMs).toBe(3000);
     expect(doneTurn.decodeTps).toBeCloseTo(400 / 3, 2);
+    expect(doneTurn.displayTps).toBeCloseTo(400 / 3, 2);
     expect(doneTurn.genTps).toBe(100);
     expect(doneTurn.wallTps).toBe(40);
     expect(doneTurn.tpsSeries.length).toBeGreaterThanOrEqual(2);
@@ -219,7 +220,7 @@ describe("TpsStore end-to-end RPC flow", () => {
     const leaderboard = store.getModelLeaderboard();
     expect(leaderboard).toHaveLength(1);
     expect(leaderboard[0].model).toBe("gpt-6.3-astra");
-    expect(leaderboard[0].avgTps).toBe(100);
+    expect(leaderboard[0].avgTps).toBeCloseTo(400 / 3, 2);
     expect(leaderboard[0].avgTtftMs).toBe(1000);
     expect(leaderboard[0].turns).toBe(1);
   });
@@ -400,8 +401,8 @@ describe("TpsStore end-to-end RPC flow", () => {
       }),
     );
 
-    for (let i = 1; i <= 120; i++) {
-      clock += 500;
+    for (let i = 1; i <= 125; i++) {
+      clock += 1000;
       store.handleInboundMessage(
         JSON.stringify({
           _tag: "Chunk",
@@ -443,8 +444,8 @@ describe("TpsStore end-to-end RPC flow", () => {
     expect(mainTurn.model).toBe("gemini-4-neon");
     expect(sideTurn.model).toBe("claude-sonnet-4-6");
     expect(mainTurn.tpsSeries).toHaveLength(100);
-    expect(mainTurn.tpsSeries[0].elapsedSec).toBeGreaterThanOrEqual(9);
-    expect(mainTurn.tpsSeries[99].elapsedSec).toBeGreaterThanOrEqual(59);
+    expect(mainTurn.tpsSeries[0].elapsedSec).toBeGreaterThanOrEqual(24);
+    expect(mainTurn.tpsSeries[99].elapsedSec).toBeGreaterThanOrEqual(124);
     expect(sideTurn.outputTokens).toBe(150);
   });
 
@@ -753,7 +754,7 @@ describe("TpsStore end-to-end RPC flow", () => {
     }
   });
 
-  it("advances the live curve right edge continuously as wall clock ticks between token bursts", () => {
+  it("updates the live curve once per second on 1-second bucket boundaries", () => {
     const start = Date.parse("2026-12-16T17:00:00.000Z");
     let clock = start + 1000;
     const store = new TpsStore({ now: () => clock });
@@ -798,20 +799,24 @@ describe("TpsStore end-to-end RPC flow", () => {
       }),
     );
 
-    const t1 = store.getThreadSummary("thread-tick").currentTurn!;
-    const endAt1s = t1.tpsSeries[t1.tpsSeries.length - 1].elapsedSec;
-    expect(endAt1s).toBeCloseTo(1.0, 1);
+    // Still inside the [1s, 2s) bucket -> waits for 1s bucket boundary
+    expect(store.getThreadSummary("thread-tick").currentTurn!.tpsSeries).toEqual([]);
 
-    // Advance clock by 200ms (still inside bucket) -> curve right edge advances immediately
-    clock += 200;
+    // Cross the 2.0s boundary -> [1s, 2s) bucket finalizes and appears on the chart
+    clock = start + 2000;
     const t2 = store.getThreadSummary("thread-tick").currentTurn!;
-    expect(t2.tpsSeries[t2.tpsSeries.length - 1].elapsedSec).toBeCloseTo(1.2, 1);
+    expect(t2.tpsSeries[t2.tpsSeries.length - 1].elapsedSec).toBeCloseTo(2.0, 1);
 
-    // Advance clock by another 2s (silent thinking pause) -> curve keeps scrolling rightward and decays to 0
-    clock += 2000;
-    const t3 = store.getThreadSummary("thread-tick").currentTurn!;
-    expect(t3.tpsSeries[t3.tpsSeries.length - 1].elapsedSec).toBeCloseTo(3.2, 1);
-    expect(t3.tpsSeries[t3.tpsSeries.length - 1].tps).toBe(0);
+    // Sub-second tick (+250ms) inside [2s, 3s) -> chart stays completely steady
+    clock = start + 2250;
+    const t2Mid = store.getThreadSummary("thread-tick").currentTurn!;
+    expect(t2Mid.tpsSeries).toEqual(t2.tpsSeries);
+
+    // Advance by 2 whole seconds (silent thinking pause) -> chart ticks rightward by 1s steps and decays to 0
+    clock = start + 4250;
+    const t4 = store.getThreadSummary("thread-tick").currentTurn!;
+    expect(t4.tpsSeries[t4.tpsSeries.length - 1].elapsedSec).toBeCloseTo(4.0, 1);
+    expect(t4.tpsSeries[t4.tpsSeries.length - 1].tps).toBe(0);
   });
 
   it("keeps ttftPending true when empty reasoning or lifecycle items arrive before any tokens", () => {

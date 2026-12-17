@@ -147,7 +147,7 @@ export function ThreadDetailsCard({
       {hasCurve && (
         <TpsCurveChart
           series={series}
-          avgTps={turn?.genTps ?? 0}
+          avgTps={turn?.displayTps ?? 0}
           isRunning={isRunning}
           t={t}
           formatTps={engine.formatTps}

@@ -52,7 +52,7 @@ const MAX_HISTORY_TURNS = 200;
 const ROLLING_WINDOW_MS = 3000;
 const SPARK_BUCKET_MS = 350;
 const SPARK_MAX_BINS = 12;
-const SERIES_BASE_BUCKET_MS = 450;
+const SERIES_BASE_BUCKET_MS = 1000;
 const SERIES_MAX_BINS = 100;
 
 type PlainObject = Record<string, unknown>;
@@ -423,6 +423,7 @@ interface BuildSeriesParams {
   toolIntervals: TimeInterval[];
   outputTokens: number;
   genTps: number;
+  decodeTps: number;
   isRunning: boolean;
 }
 
@@ -434,6 +435,7 @@ function buildTpsSeries({
   toolIntervals,
   outputTokens,
   genTps,
+  decodeTps,
   isRunning,
 }: BuildSeriesParams): TpsSeriesPoint[] {
   const wallMs = Math.max(0, endMs - startMs);
@@ -451,6 +453,16 @@ function buildTpsSeries({
   const bucketMs = turn.seriesBucketMs || SERIES_BASE_BUCKET_MS;
 
   if (rawBins.length > 0) {
+    // While running, quantize the chart strictly to completed 1-second buckets so
+    // the curve updates once per second without sub-second burst jitter.
+    const liveBucketId = Math.floor(endMs / bucketMs);
+    const effectiveEndMs = isRunning ? Math.max(startMs, liveBucketId * bucketMs) : endMs;
+    const activeBins = isRunning ? rawBins.filter((b) => b.bucketId < liveBucketId) : rawBins;
+
+    if (activeBins.length === 0) {
+      return [];
+    }
+
     const estTotal = turn.estimatedTokens > 0 ? turn.estimatedTokens : 0;
     const scale =
       !isRunning &&
@@ -462,7 +474,7 @@ function buildTpsSeries({
         : 1;
 
     const points: TpsSeriesPoint[] = [];
-    const firstBinAt = Math.max(startMs, rawBins[0].atMs);
+    const firstBinAt = Math.max(startMs, activeBins[0].atMs);
     const joinedMidTurn =
       firstBinAt - startMs > 12000 ||
       (firstTokenAtMs !== null && firstBinAt - firstTokenAtMs > 3000);
@@ -475,21 +487,22 @@ function buildTpsSeries({
       });
     }
 
-    const rawRates = rawBins.map((bin, idx) => {
-      const isLiveTail = isRunning && idx === rawBins.length - 1;
+    const rawRates = activeBins.map((bin, idx) => {
+      const isFinalPartial = !isRunning && idx === activeBins.length - 1;
       const binStartMs = bin.bucketId * bucketMs;
-      const spanMs = isLiveTail
-        ? Math.max(200, Math.min(bucketMs, Math.max(endMs, bin.atMs) - binStartMs))
+      const spanMs = isFinalPartial
+        ? Math.max(200, Math.min(bucketMs, Math.max(effectiveEndMs, bin.atMs) - binStartMs))
         : bucketMs;
       return (bin.tokens * scale) / (spanMs / 1000);
     });
 
-    for (let i = 0; i < rawBins.length; i++) {
-      const bin = rawBins[i];
+    for (let i = 0; i < activeBins.length; i++) {
+      const bin = activeBins[i];
       const prevRate = i > 0 ? rawRates[i - 1] : rawRates[i];
-      const nextRate = i < rawBins.length - 1 ? rawRates[i + 1] : rawRates[i];
+      const nextRate = i < activeBins.length - 1 ? rawRates[i + 1] : rawRates[i];
       const smoothed = prevRate * 0.2 + rawRates[i] * 0.6 + nextRate * 0.2;
-      const clampedAt = Math.max(startMs, Math.min(endMs, bin.atMs));
+      const binDisplayAt = isRunning ? (bin.bucketId + 1) * bucketMs : bin.atMs;
+      const clampedAt = Math.max(startMs, Math.min(effectiveEndMs, binDisplayAt));
       points.push({
         elapsedSec: Number(((clampedAt - startMs) / 1000).toFixed(2)),
         tps: Number(smoothed.toFixed(1)),
@@ -497,8 +510,10 @@ function buildTpsSeries({
         phase: inToolAt(clampedAt) ? "tool" : "gen",
       });
 
-      if (i < rawBins.length - 1) {
-        const nextAt = rawBins[i + 1].atMs;
+      if (i < activeBins.length - 1) {
+        const nextAt = isRunning
+          ? (activeBins[i + 1].bucketId + 1) * bucketMs
+          : activeBins[i + 1].atMs;
         for (let j = 0; j < mergedTools.length; j++) {
           const [ts, te] = mergedTools[j];
           if (ts > clampedAt && te < nextAt && te - ts >= 300) {
@@ -514,21 +529,16 @@ function buildTpsSeries({
       }
     }
 
-    const lastBinAt = rawBins[rawBins.length - 1].atMs;
-    const gapSinceLastBin = endMs - lastBinAt;
-    if (isRunning && gapSinceLastBin > 40) {
-      if (gapSinceLastBin <= bucketMs && points.length > 0) {
-        // Advance the active tail point smoothly with the live clock
-        points[points.length - 1] = {
-          ...points[points.length - 1],
-          elapsedSec: Number(((endMs - startMs) / 1000).toFixed(2)),
-        };
-      } else if (gapSinceLastBin > bucketMs) {
-        // Keep advancing the live oscilloscope rightward during pauses / thinking / tool calls
+    if (isRunning) {
+      const lastBucketId = activeBins[activeBins.length - 1].bucketId;
+      const missingBuckets = Math.min(SERIES_MAX_BINS, liveBucketId - 1 - lastBucketId);
+      if (missingBuckets > 0) {
         const lastTps = points.length > 0 ? points[points.length - 1].tps : 0;
-        const maxSteps = Math.min(SERIES_MAX_BINS, Math.ceil(gapSinceLastBin / bucketMs));
-        for (let step = 1; step <= maxSteps; step++) {
-          const stepAt = Math.min(endMs, lastBinAt + step * bucketMs);
+        for (let step = 1; step <= missingBuckets; step++) {
+          const stepAt = Math.max(
+            startMs,
+            Math.min(effectiveEndMs, (lastBucketId + step + 1) * bucketMs),
+          );
           const phase: "gen" | "tool" = inToolAt(stepAt) ? "tool" : "gen";
           const decayedTps =
             phase === "tool" ? 0 : step === 1 ? Number((lastTps * 0.35).toFixed(1)) : 0;
@@ -537,14 +547,6 @@ function buildTpsSeries({
             tps: decayedTps,
             cumulativeTokens: Math.round(outputTokens),
             phase,
-          });
-        }
-        if (points[points.length - 1].elapsedSec < Number(((endMs - startMs) / 1000).toFixed(2))) {
-          points.push({
-            elapsedSec: Number(((endMs - startMs) / 1000).toFixed(2)),
-            tps: 0,
-            cumulativeTokens: Math.round(outputTokens),
-            phase: inToolAt(endMs) ? "tool" : "gen",
           });
         }
       }
@@ -566,7 +568,7 @@ function buildTpsSeries({
 
     if (monotonic.length === 1) {
       const only = monotonic[0];
-      const anchorSec = joinedMidTurn ? Math.max(0, Number((only.elapsedSec - 0.5).toFixed(2))) : 0;
+      const anchorSec = joinedMidTurn ? Math.max(0, Number((only.elapsedSec - 1).toFixed(2))) : 0;
       monotonic.unshift({
         elapsedSec: anchorSec,
         tps: !joinedMidTurn && only.elapsedSec > 0.25 ? 0 : only.tps,
@@ -582,13 +584,14 @@ function buildTpsSeries({
     return monotonic;
   }
 
-  if (outputTokens <= 0 || genTps <= 0) return [];
+  const steadyRate = decodeTps > 0 ? decodeTps : genTps;
+  if (outputTokens <= 0 || steadyRate <= 0) return [];
 
   const pts: TpsSeriesPoint[] = [];
   const hasRealisticTtft =
     firstTokenAtMs !== null && firstTokenAtMs > startMs && firstTokenAtMs - startMs <= 30000;
   const ttftEnd = hasRealisticTtft ? Math.max(startMs, Math.min(endMs, firstTokenAtMs)) : startMs;
-  const rate = Number(genTps.toFixed(1));
+  const rate = Number(steadyRate.toFixed(1));
   const genSpanMs = Math.max(1, wallMs - sumMergedIntervals(toolIntervals, startMs, endMs));
 
   const addPoint = (atMs: number, tpsVal: number, phase: "gen" | "tool"): void => {
@@ -817,13 +820,9 @@ function computeTurnMetrics(
     }
   }
 
-  const displayTps = isRunning
-    ? activeToolCount > 0
-      ? genTps
-      : rollingTps > 0
-        ? rollingTps
-        : genTps
-    : genTps;
+  // Use industry-standard Decode TPS (excluding TTFT & tool wait) as the primary metric,
+  // falling back to genTps when decodeMs is not yet established (<150ms or omitted TTFT).
+  const displayTps = decodeTps > 0 ? decodeTps : genTps;
 
   let sparkBars: number[] | null = null;
   if (turn.sparkBins.length > 0) {
@@ -846,6 +845,7 @@ function computeTurnMetrics(
     toolIntervals,
     outputTokens,
     genTps,
+    decodeTps,
     isRunning,
   });
 
@@ -1133,7 +1133,7 @@ export class TpsStore implements TpsStoreLike {
 
     if (TERMINAL_TURN_STATUSES.has(existing.status) && !this.recordedTurnIds.has(existing.id)) {
       const metrics = this._getTurnMetrics(threadState, existing, nowMs);
-      if (metrics.outputTokens > 0 && metrics.genTps > 0 && metrics.genMs >= 150) {
+      if (metrics.outputTokens > 0 && metrics.displayTps > 0 && metrics.genMs >= 150) {
         this.recordedTurnIds.add(existing.id);
         this.history.push({
           turnId: metrics.turnId,
@@ -1141,10 +1141,12 @@ export class TpsStore implements TpsStoreLike {
           model: metrics.model,
           outputTokens: metrics.outputTokens,
           genMs: metrics.genMs,
+          decodeMs: metrics.decodeMs,
           wallMs: metrics.wallMs,
           toolWaitMs: metrics.toolWaitMs,
           ttftMs: metrics.ttftMs,
           genTps: Number(metrics.genTps.toFixed(2)),
+          decodeTps: Number(metrics.decodeTps.toFixed(2)),
           wallTps: Number(metrics.wallTps.toFixed(2)),
           isEstimated: metrics.isEstimated,
           completedAtMs: metrics.completedAtMs || nowMs,
@@ -1334,8 +1336,9 @@ export class TpsStore implements TpsStoreLike {
     batchSpanMs = 0,
   ): void {
     if (est <= 0) return;
-    if (turn.firstTokenAtMs === null || atMs < turn.firstTokenAtMs) {
-      turn.firstTokenAtMs = atMs;
+    const firstAt = batchSpanMs > 0 ? Math.max(turn.startedAtMs ?? 0, atMs - batchSpanMs) : atMs;
+    if (turn.firstTokenAtMs === null || firstAt < turn.firstTokenAtMs) {
+      turn.firstTokenAtMs = firstAt;
     }
     turn.lastOutputAtMs = Math.max(turn.lastOutputAtMs || 0, atMs);
     turn.estimatedTokens += est;
@@ -1361,9 +1364,9 @@ export class TpsStore implements TpsStoreLike {
 
     for (let s = 0; s < sliceCount; s++) {
       const sliceAt =
-        sliceCount === 1
-          ? atMs
-          : Math.round(atMs - batchSpanMs + ((s + 1) / sliceCount) * batchSpanMs);
+        batchSpanMs > 0
+          ? Math.round(atMs - batchSpanMs + ((s + 0.5) / sliceCount) * batchSpanMs)
+          : atMs;
       const sBucketId = Math.floor(sliceAt / sBucketMs);
       const sliceCum = startCumulative + tokensPerSlice * (s + 1);
       if (sBins.length > 0 && sBucketId <= sBins[sBins.length - 1].bucketId) {
@@ -1378,8 +1381,8 @@ export class TpsStore implements TpsStoreLike {
           tokens: tokensPerSlice,
           cumulativeTokens: sliceCum,
         });
-        if (sBins.length > SERIES_MAX_BINS) {
-          sBins.splice(0, sBins.length - SERIES_MAX_BINS);
+        if (sBins.length > SERIES_MAX_BINS + 1) {
+          sBins.splice(0, sBins.length - (SERIES_MAX_BINS + 1));
           turn.seriesTrimmed = true;
         }
       }
@@ -1704,7 +1707,19 @@ export class TpsStore implements TpsStoreLike {
     >();
     for (let i = 0; i < this.history.length; i++) {
       const entry = this.history[i];
-      if (!entry || !entry.model || !Number.isFinite(entry.genTps) || entry.genTps <= 0) continue;
+      const entryTps =
+        typeof entry?.decodeTps === "number" &&
+        Number.isFinite(entry.decodeTps) &&
+        entry.decodeTps > 0
+          ? entry.decodeTps
+          : entry?.genTps;
+      const entryMs =
+        typeof entry?.decodeMs === "number" &&
+        Number.isFinite(entry.decodeMs) &&
+        entry.decodeMs >= 150
+          ? entry.decodeMs
+          : entry?.genMs;
+      if (!entry || !entry.model || !Number.isFinite(entryTps) || entryTps <= 0) continue;
       let agg = byModel.get(entry.model);
       if (!agg) {
         agg = {
@@ -1721,12 +1736,12 @@ export class TpsStore implements TpsStoreLike {
       }
       agg.turns += 1;
       agg.totalTokens += entry.outputTokens || 0;
-      agg.totalGenMs += entry.genMs || 0;
+      agg.totalGenMs += entryMs || 0;
       if (typeof entry.ttftMs === "number" && Number.isFinite(entry.ttftMs)) {
         agg.totalTtftMs += entry.ttftMs;
         agg.ttftCount += 1;
       }
-      if (entry.genTps > agg.peakTps) agg.peakTps = entry.genTps;
+      if (entryTps > agg.peakTps) agg.peakTps = entryTps;
       if ((entry.completedAtMs || 0) > agg.lastSeenAtMs) {
         agg.lastSeenAtMs = entry.completedAtMs || 0;
       }

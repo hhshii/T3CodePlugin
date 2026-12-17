@@ -177,4 +177,55 @@ describe("T3CodePlugin Host", () => {
       ["tab-a", "tab-b"]
     );
   });
+
+  it("persists HUD display mode (floating/sidebar) and notifies listeners", () => {
+    const storage = makeMemoryStorage();
+    const host = createPluginHost({ storage, windowObj: null, documentObj: null });
+    const modes = [];
+    const hudReasons = [];
+    host.onHudModeChange((mode) => modes.push(mode));
+    host.subscribeHud((reason) => hudReasons.push(reason));
+
+    assert.equal(host.getHudMode(), "floating");
+
+    // Invalid mode is ignored
+    host.setHudMode("invalid-mode");
+    assert.equal(host.getHudMode(), "floating");
+    assert.deepEqual(modes, []);
+
+    // Switch to sidebar mode
+    host.setHudMode("sidebar");
+    assert.equal(host.getHudMode(), "sidebar");
+    assert.deepEqual(modes, ["sidebar"]);
+    assert.ok(hudReasons.includes("mode"));
+
+    // Persists across fresh host reload
+    const host2 = createPluginHost({ storage, windowObj: null, documentObj: null });
+    assert.equal(host2.getHudMode(), "sidebar");
+  });
+
+  it("pre-parses relevant inbound frames once and skips parsing irrelevant noise frames", () => {
+    const storage = makeMemoryStorage();
+    const host = createPluginHost({ storage, windowObj: null, documentObj: null });
+    const received = [];
+
+    host.registerPlugin({
+      id: "inspector",
+      name: "Inspector",
+      setup(ctx) {
+        ctx.onRpcInbound((raw, parsed) => received.push({ raw, parsed }));
+      },
+    });
+
+    // Irrelevant terminal frame should pass parsed = null (zero JSON.parse overhead)
+    host.emitInbound('{"_tag":"Chunk","requestId":"term-1","values":[{"kind":"terminal-output","data":"hello"}]}');
+    assert.equal(received.length, 1);
+    assert.equal(received[0].parsed, null);
+
+    // Relevant text-delta frame should pass pre-parsed array
+    host.emitInbound('{"_tag":"Chunk","requestId":"req-1","values":[{"kind":"text-delta","chunk":"hi"}]}');
+    assert.equal(received.length, 2);
+    assert.ok(Array.isArray(received[1].parsed));
+    assert.equal(received[1].parsed[0].values[0].kind, "text-delta");
+  });
 });

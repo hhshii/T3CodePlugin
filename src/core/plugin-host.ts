@@ -911,14 +911,14 @@ export function createPluginHost(options: CreatePluginHostOptions = {}): PluginH
       id: record.def.id,
       name: record.def.name || record.def.id,
       description: record.def.description || "",
-      version: record.def.version || "0.1.0",
+      version: record.def.version || "0.0.1",
       enabled: isEnabled(record.def.id),
       active: record.active,
     }));
   }
 
   const host: PluginHost = {
-    version: "0.5.0",
+    version: "0.0.1",
     storage,
     registerPlugin,
     isEnabled,

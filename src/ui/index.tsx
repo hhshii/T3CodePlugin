@@ -15,7 +15,7 @@ import "./styles.css";
   Host.registerPlugin({
     id: "tps-monitor",
     name: "TPS Monitor",
-    version: "0.5.0",
+    version: "0.0.1",
     description:
       "Minimalist TPS curve in Thread Details and live tok/s in the Composer powered by Vite+ & TypeScript.",
     defaultEnabled: true,

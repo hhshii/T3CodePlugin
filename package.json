@@ -1,6 +1,6 @@
 {
   "name": "t3-code-plugin",
-  "version": "0.5.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Minimalist React + Radix UI + TypeScript TPS plugin for T3 Code Desktop, powered by Vite+.",
   "type": "module",

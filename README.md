@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  T3 Code Desktop (macOS) · Node.js 20+ · React + Radix UI
+  T3 Code Desktop (macOS) · Vite+ · TypeScript · React + Radix UI
 </p>
 
 ## About
@@ -20,18 +20,19 @@ T3CodePlugin adds clean, native-feeling TPS monitoring to your installed T3 Code
 
 ## Two Focused Modes
 
-- **Thread Details curve (default).** Embeds a minimalist card directly inside T3 Code's scrollable Thread Details panel, showing live/final `tok/s` at the top, a smooth interactive TPS-over-time curve with hover crosshair & tooltip, TTFT, output tokens, and a dedicated settings icon button.
-- **Model selector inline.** Shows a minimal live `tok/s` readout right beside T3 Code's model picker while generating, and hides itself completely when idle. Press `Option+T` (`Alt+T`) anytime to open settings.
+- **Thread Details (default).** Embeds a minimalist card inside T3 Code's scrollable Thread Details panel, showing Decode `tok/s` with an animated ECG indicator, TTFT and cumulative output tokens, a 1-second quantized TPS curve with a dashed peak line and hover tooltip, and a dedicated settings popover.
+- **Composer.** Places a compact live `tok/s` badge to the left of T3 Code's model selector (including independent Side Chat panes) so composer controls never shift horizontally, showing a subtle icon + `-` when idle for one-click settings access. Press `Option+T` (`Alt+T`) anytime to open settings.
 
 ## Highlights
 
-- **Real-time curve + exact post-turn TPS.** Streams smooth time-series TPS buckets (`~` estimate while live) and switches to exact server-reported `turnTokenUsage.outputTokens` when a turn completes, with tool-execution pauses reflected cleanly on the curve.
-- **Native theme and language sync.** Uses T3 Code's CSS variables for light, dark, and custom themes, and watches `<html lang>` to sync automatically with T3 Code's UI language (`en`, `zh`, `zh-TW`, `ja`, `ko`).
-- **Tactile micro-interactions.** Built with React, Radix UI Popover, and Lucide icons, tuned with interruptible `cubic-bezier(0.23, 1, 0.32, 1)` motion, sliding segmented controls, GPU-composited status pulses, and `prefers-reduced-motion` support.
+- **Industry-standard Decode TPS + exact post-turn usage.** Measures generation speed excluding TTFT and tool-execution wait time across reasoning, assistant text, and tool call inputs while streaming, then locks onto server-reported `turnTokenUsage.outputTokens` when a turn finishes.
+- **1-second quantized curve.** Renders a 100-second FIFO rolling curve updated cleanly once per second, with a dashed peak reference line and interactive crosshair tooltip.
+- **Multi-instance thread isolation.** Tracks main chat and side chat threads independently via T3 Code's DOM focus keys and side-chat pane bindings.
+- **Native theme & language sync.** Reuses T3 Code's CSS variables for light, dark, and custom themes, and watches `<html lang>` to follow T3 Code's language automatically (`en`, `zh`, `zh-TW`, `ja`, `ko`).
 
 ## Quick Start
 
-1. Clone this repository, install build dependencies, and build into `dist/`:
+1. Clone this repository, install dependencies, and build into `dist/`:
 
 ```sh
 git clone https://github.com/hhshii/T3CodePlugin.git
@@ -44,7 +45,7 @@ npm run build
 3. Enter the absolute path to the generated `dist` folder (for example, `/path/to/T3CodePlugin/dist`) or click **Browse…**.
 4. Click **Trust and Use**.
 
-To return to the stock UI at any time, choose **View → Restore Bundled Frontend**. After upgrading T3 Code Desktop, run `node scripts/build.mjs --clean` to re-extract the latest bundled client.
+To return to the stock UI at any time, choose **View → Restore Bundled Frontend**. After upgrading T3 Code Desktop, run `npm run build:clean` to re-extract the latest bundled client.
 
 ## Privacy
 
@@ -53,26 +54,32 @@ T3CodePlugin runs entirely locally inside your T3 Code Desktop window. It makes 
 ## Development
 
 ```sh
-# Run unit tests
+# Format & lint (Vite+ Oxfmt + Oxlint)
+npm run check
+
+# TypeScript type check
+npm run typecheck
+
+# Run unit tests (Vitest via Vite+)
 npm test
 
 # Run ingestion & rendering benchmark
 npm run bench
 
-# Watch src/ and rebuild dist/ automatically (T3 Code reloads on change)
+# Watch src/ and rebuild dist/ automatically
 npm run dev
 
 # Re-extract bundled frontend from installed T3 Code app.asar
-node scripts/build.mjs --clean
+npm run build:clean
 ```
 
 ### Project Structure
 
-- `src/core/plugin-host.js` — Shared WebSocket RPC tap, thread tracking, T3-synced i18n, and display mode persistence.
-- `src/core/tps-engine.js` — Real-time & exact TPS, TTFT, tool-wait exclusion, and TPS time-series curve engine.
-- `src/ui/` — React + Radix UI components (`ThreadDetailsCard`, `TpsCurveChart`, `ModelInlineBadge`, `SettingsPopover`).
-- `scripts/build.mjs` — ASAR extractor + esbuild bundler and HTML injector.
-- `test/` — Unit tests for the plugin host and TPS engine.
+- `src/core/plugin-host.ts` — Shared WebSocket RPC tap, thread tracking, T3-synced i18n, and display mode persistence.
+- `src/core/tps-engine.ts` — Decode TPS, TTFT, tool-wait exclusion, 1-second FIFO time-series engine, and model leaderboard.
+- `src/ui/` — React + TypeScript + Radix UI components (`App`, `ThreadDetailsCard`, `TpsCurveChart`, `ModelInlineBadge`, `SettingsPopover`, `EcgIcon`, `i18n`).
+- `scripts/t3-asar-plugin.ts` & `vite.config.ts` — Vite+ build configuration, ASAR extractor, cache-busted HTML injector.
+- `test/` — Vitest unit tests for the plugin host and TPS engine.
 
 ## Feedback
 

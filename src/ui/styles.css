@@ -88,7 +88,7 @@
   font-size: 10.5px;
   line-height: 1.3;
   color: var(--muted-foreground, #71717a);
-  padding-left: 13.5px;
+  padding-left: 21px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -466,13 +466,6 @@
   opacity: 0.72;
 }
 
-.t3p-inline-icon {
-  width: 12.5px;
-  height: 12.5px;
-  stroke-width: 1.9;
-  flex-shrink: 0;
-}
-
 @media (hover: hover) and (pointer: fine) {
   .t3p-inline-badge:hover {
     opacity: 1;
@@ -501,58 +494,55 @@
 }
 
 /* ============================================================
-   GPU-Composited Status Dot (transform + opacity only)
+   Unified ECG Pulse Icon (static gray when idle, green sweep when live)
    ============================================================ */
 
-.t3p-dot {
-  position: relative;
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 9999px;
+.t3p-ecg {
+  display: inline-block;
   flex-shrink: 0;
-  background: var(--muted-foreground, #71717a);
-  opacity: 0.42;
-  transition: background-color 160ms ease, opacity 160ms ease;
+  overflow: visible;
+  transition: color 180ms ease, opacity 180ms ease;
 }
 
-.t3p-dot::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 9999px;
-  background: inherit;
-  opacity: 0;
-  transform: scale(1);
-  pointer-events: none;
+.t3p-ecg.is-idle {
+  color: var(--muted-foreground, #71717a);
+  opacity: 0.68;
 }
 
-.t3p-dot.is-running {
-  background: var(--t3p-live-accent);
+.t3p-ecg.is-live {
+  color: var(--t3p-live-accent);
   opacity: 1;
 }
 
-.t3p-dot.is-running::after {
-  animation: t3p-ping 1.6s var(--t3p-ease-out) infinite;
+.t3p-ecg.is-live .t3p-ecg-track {
+  opacity: 0.34;
 }
 
-.t3p-dot.is-tool {
-  background: var(--t3p-tool-accent);
-  opacity: 1;
+.t3p-ecg.is-live .t3p-ecg-pulse {
+  stroke-dasharray: 44 100;
+  animation: t3p-ecg-sweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--t3p-live-accent) 60%, transparent));
 }
 
-.t3p-dot.is-tool::after {
-  animation: t3p-ping 1.9s var(--t3p-ease-out) infinite;
+.t3p-ecg.is-tool {
+  color: var(--t3p-tool-accent);
+  opacity: 0.92;
 }
 
-@keyframes t3p-ping {
+@keyframes t3p-ecg-sweep {
   0% {
-    transform: scale(1);
-    opacity: 0.55;
+    stroke-dashoffset: 38;
+    opacity: 0.35;
   }
-  75%,
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
   100% {
-    transform: scale(2.6);
-    opacity: 0;
+    stroke-dashoffset: -100;
+    opacity: 0.35;
   }
 }
 
@@ -864,9 +854,16 @@
   .t3p-popover,
   .t3p-inline-badge,
   .t3p-chart-tooltip,
-  .t3p-dot.is-running::after,
-  .t3p-dot.is-tool::after {
+  .t3p-ecg.is-live .t3p-ecg-pulse {
     animation: none !important;
+  }
+
+  .t3p-ecg.is-live .t3p-ecg-track {
+    opacity: 1;
+  }
+
+  .t3p-ecg.is-live .t3p-ecg-pulse {
+    display: none;
   }
 
   .t3p-icon-btn,

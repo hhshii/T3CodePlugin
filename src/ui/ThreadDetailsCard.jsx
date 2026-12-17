@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Settings2 } from "lucide-react";
+import { EcgIcon } from "./EcgIcon.jsx";
 import { TpsCurveChart } from "./TpsCurveChart.jsx";
 import { SettingsPopover } from "./SettingsPopover.jsx";
 
@@ -25,7 +26,11 @@ export function ThreadDetailsCard({
   const series = turn?.tpsSeries || [];
   const hasCurve = series.length > 0;
 
-  const dotClass = waitingOnTool ? "is-tool" : isRunning ? "is-running" : "";
+  const iconState = waitingOnTool
+    ? "tool"
+    : isRunning && !ttftPending && turn?.displayTps > 0
+      ? "live"
+      : "idle";
 
   const displayNumber = hoveredPoint
     ? hoveredPoint.phase === "tool" && hoveredPoint.tps <= 0.1
@@ -59,7 +64,7 @@ export function ThreadDetailsCard({
       <div className={`t3p-card-head${subItems.length === 0 ? " is-single-row" : ""}`}>
         <div className="t3p-card-head-left">
           <div className="t3p-card-metric">
-            <span className={`t3p-dot ${dotClass}`} aria-hidden="true" />
+            <EcgIcon state={iconState} size={14} />
             {displayNumber !== null ? (
               <span className="t3p-speed-group t3p-mono">
                 <span className="t3p-speed-value">{displayNumber}</span>
@@ -67,7 +72,7 @@ export function ThreadDetailsCard({
               </span>
             ) : ttftPending ? (
               <span className="t3p-speed-group t3p-mono">
-                <span className="t3p-speed-pending">{engine.formatTtft(turn.liveTtftMs)}…</span>
+                <span className="t3p-speed-pending">{engine.formatTtft(turn.liveTtftMs)}</span>
                 <span className="t3p-speed-unit">{t("waitingFirstToken")}</span>
               </span>
             ) : (

@@ -7,9 +7,9 @@
   --t3p-live-accent: #10b981;
   --t3p-tool-accent: #f59e0b;
   --t3p-done-accent: var(--foreground, #18181b);
-  --t3p-hairline: color-mix(in srgb, var(--border, rgba(128, 128, 128, 0.24)) 85%, transparent);
-  --t3p-subtle-surface: color-mix(in srgb, var(--muted, var(--foreground, #18181b)) 42%, transparent);
-  --t3p-popover-bg: color-mix(in srgb, var(--popover, var(--card, #ffffff)) 96%, transparent);
+  --t3p-hairline: color-mix(in srgb, var(--border, rgba(128, 128, 128, 0.24)) 55%, transparent);
+  --t3p-subtle-surface: color-mix(in srgb, var(--muted, var(--foreground, #18181b)) 34%, transparent);
+  --t3p-popover-bg: var(--popover, var(--card, #ffffff));
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   color: var(--foreground, #18181b);
   -webkit-font-smoothing: antialiased;
@@ -28,22 +28,23 @@
 }
 
 /* ============================================================
-   Mode 2: Thread Details TPS Curve Card
-   Mounted inside ScrollArea content -> never clipped!
+   Mode 2: Thread Details TPS Curve Section
+   Borderless native section inside ScrollArea -> no box-in-box!
    ============================================================ */
 
 .t3p-details-host {
   width: 100%;
   flex-shrink: 0;
-  padding: 6px 10px 10px;
+  padding: 0;
+  border-top: 1px solid color-mix(in srgb, var(--border, rgba(128, 128, 128, 0.24)) 55%, transparent);
 }
 
 .t3p-card {
   width: 100%;
-  padding: 10px 11px 9px;
-  border-radius: 12px;
-  border: 1px solid var(--t3p-hairline);
-  background: color-mix(in srgb, var(--card, transparent) 55%, transparent);
+  padding: 11px 14px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -197,9 +198,9 @@
 .t3p-chart-canvas {
   position: relative;
   width: 100%;
-  height: 84px;
-  border-radius: 8px;
-  background: var(--t3p-subtle-surface);
+  height: 82px;
+  border-radius: 6px;
+  background: transparent;
   cursor: crosshair;
   touch-action: none;
   overflow: hidden;
@@ -269,19 +270,21 @@
 
 .t3p-chart-tooltip {
   position: absolute;
-  top: 6px;
+  top: 4px;
   z-index: 10;
   display: inline-flex;
   flex-direction: column;
   gap: 1px;
   padding: 4px 7px;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--popover, var(--card, #ffffff)) 92%, transparent);
+  background: color-mix(in srgb, var(--popover, var(--card, #ffffff)) 90%, transparent);
   color: var(--popover-foreground, var(--foreground, #18181b));
-  border: 1px solid var(--t3p-hairline);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  border: 0;
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--foreground, #18181b) 10%, transparent),
+    0 4px 12px rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   white-space: nowrap;
   pointer-events: none;
   font-size: 10px;
@@ -322,9 +325,9 @@
 .t3p-chart-empty {
   position: relative;
   width: 100%;
-  height: 54px;
-  border-radius: 8px;
-  background: var(--t3p-subtle-surface);
+  height: 48px;
+  border-radius: 6px;
+  background: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -350,8 +353,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid color-mix(in srgb, var(--t3p-hairline) 65%, transparent);
+  padding-top: 2px;
   font-size: 10.5px;
   line-height: 1.25;
   color: var(--muted-foreground, #71717a);
@@ -483,20 +485,24 @@
    shadcn / Radix Settings Popover (Emil Kowalski motion)
    ============================================================ */
 
+[data-radix-popper-content-wrapper]:has(.t3p-popover) {
+  z-index: 2147483000 !important;
+}
+
 .t3p-popover {
+  position: relative;
   z-index: 2147483000;
   width: 286px;
   max-width: calc(100vw - 24px);
   border-radius: 13px;
   background: var(--t3p-popover-bg);
   color: var(--popover-foreground, var(--foreground, #18181b));
-  border: 1px solid var(--t3p-hairline);
+  border: 0;
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, #ffffff 10%, transparent),
-    0 2px 6px rgba(0, 0, 0, 0.08),
-    0 18px 42px -10px rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
+    inset 0 1px 0 color-mix(in srgb, #ffffff 8%, transparent),
+    0 0 0 0.5px color-mix(in srgb, var(--foreground, #18181b) 12%, transparent),
+    0 6px 16px rgba(0, 0, 0, 0.14),
+    0 22px 48px -12px rgba(0, 0, 0, 0.34);
   overflow: hidden;
   user-select: none;
   outline: none;
@@ -662,13 +668,14 @@
   height: 27px;
   padding: 0 8px;
   border-radius: 7px;
-  border: 1px solid var(--t3p-hairline);
-  background: var(--card, #ffffff);
+  border: 0;
+  box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--foreground, #18181b) 14%, transparent);
+  background: var(--t3p-subtle-surface);
   color: var(--foreground, #18181b);
   font: inherit;
   font-size: 11.5px;
   cursor: pointer;
-  transition: border-color 140ms ease;
+  transition: box-shadow 140ms ease, background-color 140ms ease;
 }
 
 .t3p-select:focus-visible {

@@ -10,7 +10,7 @@ function isElementVisible(el) {
   if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
   if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("hidden")) return false;
   const style = window.getComputedStyle(el);
-  if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+  if (style.display === "none" || style.visibility === "hidden") {
     return false;
   }
   return true;
@@ -25,32 +25,44 @@ function findVisibleElement(selector) {
 }
 
 function findThreadDetailsTarget() {
-  const card = findVisibleElement("[data-thread-details-card]");
-  if (!card) return null;
+  const cards = document.querySelectorAll("[data-thread-details-card]");
+  let hiddenCard = null;
+  let card = null;
+  for (const el of cards) {
+    if (isElementVisible(el)) {
+      card = el;
+      break;
+    }
+    if (!hiddenCard && el.isConnected) {
+      hiddenCard = el;
+    }
+  }
+  if (!card) {
+    return hiddenCard ? { card: hiddenCard, container: null, visible: false } : null;
+  }
 
   const viewport =
     card.querySelector('[data-slot="scroll-area-viewport"]') ||
     card.querySelector("[data-base-ui-scroll-area-viewport]") ||
     card.querySelector("[data-scroll-area-viewport]");
 
-  if (viewport && viewport.firstElementChild) {
-    return { card, container: viewport.firstElementChild };
-  }
+  let container = viewport && viewport.firstElementChild ? viewport.firstElementChild : card;
 
-  // Fallback: descend to the deepest single-child wrapper inside the card
-  let candidate = card;
-  for (let depth = 0; depth < 3; depth++) {
-    if (
-      candidate.children.length === 1 &&
-      candidate.firstElementChild instanceof HTMLElement &&
-      !candidate.firstElementChild.hasAttribute("data-t3p-mount")
-    ) {
-      candidate = candidate.firstElementChild;
-    } else {
-      break;
+  // Step past Base UI ScrollArea.Content wrapper so we append into T3 Code's measured content div
+  if (
+    viewport &&
+    container instanceof HTMLElement &&
+    (container.style.minWidth === "0px" ||
+      container.getAttribute("data-slot") === "scroll-area-content")
+  ) {
+    const nonPluginChildren = Array.from(container.children).filter(
+      (child) => child instanceof HTMLElement && !child.hasAttribute("data-t3p-mount")
+    );
+    if (nonPluginChildren.length === 1 && nonPluginChildren[0].tagName === "DIV") {
+      container = nonPluginChildren[0];
     }
   }
-  return { card, container: candidate };
+  return { card, container, visible: true };
 }
 
 function findModelPickerElement() {
@@ -177,13 +189,22 @@ export function App({ host, engine, store }) {
         cleanupInlineMount();
         const target = findThreadDetailsTarget();
         if (!target) {
-          if (detailsMountRef.current) {
+          if (detailsMountRef.current || observedCard) {
             cleanupDetailsMount();
             setSettingsOpen(false);
           }
           return;
         }
         observeDetailsCard(target.card);
+        if (!target.visible || !target.container) {
+          if (detailsMountRef.current) {
+            detailsMountRef.current.remove();
+            detailsMountRef.current = null;
+            setDetailsMount(null);
+            setSettingsOpen(false);
+          }
+          return;
+        }
         if (detailsMountRef.current && detailsMountRef.current.parentElement === target.container) {
           return;
         }

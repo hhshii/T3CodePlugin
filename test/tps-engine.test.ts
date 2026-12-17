@@ -813,4 +813,159 @@ describe("TpsStore end-to-end RPC flow", () => {
     expect(t3.tpsSeries[t3.tpsSeries.length - 1].elapsedSec).toBeCloseTo(3.2, 1);
     expect(t3.tpsSeries[t3.tpsSeries.length - 1].tps).toBe(0);
   });
+
+  it("keeps ttftPending true when empty reasoning or lifecycle items arrive before any tokens", () => {
+    const start = Date.parse("2026-12-16T18:00:00.000Z");
+    let clock = start + 15000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-empty-item",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-empty-item" },
+      }),
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-empty-item",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-empty-item",
+                threadId: "thread-empty-item",
+                ordinal: 1,
+                status: "running",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(start).toISOString(),
+              },
+            },
+          },
+          {
+            kind: "event",
+            sequence: 2,
+            event: {
+              type: "turn-item.updated",
+              payload: {
+                id: "item-compaction",
+                threadId: "thread-empty-item",
+                providerTurnId: "turn-empty-item",
+                type: "compaction",
+                status: "running",
+                startedAt: new Date(start + 200).toISOString(),
+                updatedAt: new Date(start + 1000).toISOString(),
+              },
+            },
+          },
+          {
+            kind: "event",
+            sequence: 3,
+            event: {
+              type: "turn-item.updated",
+              payload: {
+                id: "item-reas-placeholder",
+                threadId: "thread-empty-item",
+                providerTurnId: "turn-empty-item",
+                type: "reasoning",
+                status: "running",
+                text: "",
+                startedAt: new Date(start + 500).toISOString(),
+                updatedAt: new Date(clock).toISOString(),
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    const turn = store.getThreadSummary("thread-empty-item").currentTurn!;
+    expect(turn.isRunning).toBe(true);
+    expect(turn.waitingOnTool).toBe(false);
+    expect(turn.ttftPending).toBe(true);
+    expect(turn.liveTtftMs).toBe(15000);
+    expect(turn.outputTokens).toBe(0);
+  });
+
+  it("seeds running turn tokens from mid-turn snapshot without double-counting on re-snapshot", () => {
+    const start = Date.parse("2026-12-16T18:10:00.000Z");
+    const clock = start + 123000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-mid-snap",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-mid-snap" },
+      }),
+    );
+
+    const snapshotPayload = JSON.stringify({
+      _tag: "Chunk",
+      requestId: "req-mid-snap",
+      values: [
+        {
+          kind: "snapshot",
+          projection: {
+            thread: { id: "thread-mid-snap", title: "Reloaded mid-turn" },
+            providerTurns: [
+              {
+                id: "turn-mid-snap",
+                ordinal: 2,
+                status: "running",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(start).toISOString(),
+                tokenUsage: null,
+                turnTokenUsage: null,
+              },
+            ],
+            visibleTurnItems: [
+              {
+                item: {
+                  id: "mid-reas",
+                  providerTurnId: "turn-mid-snap",
+                  type: "reasoning",
+                  status: "completed",
+                  text: "Discrepancy identified between the metric display refresh rate and the underlying time-series aggregation bucket interval.",
+                  startedAt: new Date(start + 2000).toISOString(),
+                  updatedAt: new Date(start + 6000).toISOString(),
+                },
+              },
+              {
+                item: {
+                  id: "mid-tool",
+                  providerTurnId: "turn-mid-snap",
+                  type: "dynamic_tool",
+                  toolName: "read_file",
+                  status: "completed",
+                  input: { Path: "/src/core/tps-engine.ts", StartLine: 1, EndLine: 200 },
+                  startedAt: new Date(start + 8000).toISOString(),
+                  completedAt: new Date(start + 9000).toISOString(),
+                  updatedAt: new Date(start + 9000).toISOString(),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    store.handleInboundMessage(snapshotPayload);
+    const first = store.getThreadSummary("thread-mid-snap").currentTurn!;
+    expect(first.isRunning).toBe(true);
+    expect(first.outputTokens).toBeGreaterThan(20);
+    expect(first.displayTps).toBeGreaterThan(0);
+    expect(first.tpsSeries.length).toBeGreaterThanOrEqual(2);
+
+    // Re-receiving the exact same snapshot must be idempotent
+    store.handleInboundMessage(snapshotPayload);
+    const second = store.getThreadSummary("thread-mid-snap").currentTurn!;
+    expect(second.outputTokens).toBe(first.outputTokens);
+  });
 });

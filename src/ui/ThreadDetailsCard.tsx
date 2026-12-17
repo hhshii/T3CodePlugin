@@ -56,9 +56,10 @@ export function ThreadDetailsCard({
 
   const displayNumber =
     turn && !ttftPending && turn.displayTps > 0 ? engine.formatTps(turn.displayTps) : null;
+  const showRunningElapsed = Boolean(isRunning && turn && displayNumber === null);
 
   const subItems: string[] = [];
-  if (turn && !ttftPending && turn.liveTtftMs !== null) {
+  if (turn && !ttftPending && !showRunningElapsed && turn.liveTtftMs !== null) {
     subItems.push(
       t("firstTokenLabel", {
         ttft: engine.formatTtft(turn.liveTtftMs),
@@ -75,7 +76,7 @@ export function ThreadDetailsCard({
 
   return (
     <section
-      className={`t3p-card${!hasCurve && !ttftPending ? " is-empty" : ""}`}
+      className={`t3p-card${!hasCurve && !showRunningElapsed ? " is-empty" : ""}`}
       aria-label={t("title")}
     >
       <div className={`t3p-card-head${subItems.length === 0 ? " is-single-row" : ""}`}>
@@ -87,10 +88,14 @@ export function ThreadDetailsCard({
                 <span className="t3p-speed-value">{displayNumber}</span>
                 <span className="t3p-speed-unit">tok/s</span>
               </span>
-            ) : ttftPending && turn ? (
+            ) : showRunningElapsed && turn ? (
               <span className="t3p-speed-group t3p-mono">
-                <span className="t3p-speed-pending">{engine.formatTtft(turn.liveTtftMs)}</span>
-                <span className="t3p-speed-unit">{t("waitingFirstToken")}</span>
+                <span className="t3p-speed-pending">
+                  {engine.formatTtft(
+                    waitingOnTool ? turn.wallMs : (turn.liveTtftMs ?? turn.wallMs),
+                  )}
+                </span>
+                {!waitingOnTool && <span className="t3p-speed-unit">{t("waitingFirstToken")}</span>}
               </span>
             ) : (
               <span className="t3p-speed-group">
@@ -98,7 +103,7 @@ export function ThreadDetailsCard({
                 <span className="t3p-speed-unit">{t("emptyState")}</span>
               </span>
             )}
-            {isRunning && !waitingOnTool && !ttftPending && (
+            {isRunning && !waitingOnTool && displayNumber !== null && (
               <span className="t3p-pill-tag is-live">{t("liveBadge")}</span>
             )}
             {waitingOnTool && <span className="t3p-pill-tag is-tool">{t("toolWait")}</span>}

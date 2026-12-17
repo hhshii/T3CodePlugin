@@ -91,7 +91,7 @@ export function decodeCompactIdsOnce<T>(frame: T): T {
             val[i] = table[idx];
           }
         }
-      } else if (key === "item" && isPlainObject(val)) {
+      } else if ((key === "item" || key === "payload") && isPlainObject(val)) {
         hydrateObject(val);
       }
     }

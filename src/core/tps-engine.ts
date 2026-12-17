@@ -29,6 +29,16 @@ const NON_TOOL_ITEM_TYPES = new Set([
   "notification",
   "context_handoff",
   "system_notice",
+  "checkpoint",
+  "compaction",
+  "handoff",
+  "fork",
+  "thread_created",
+  "run_interrupt_request",
+  "run_interrupt_result",
+  "error",
+  "approval_request",
+  "user_input_request",
 ]);
 
 const MODEL_OUTPUT_ITEM_TYPES = new Set(["assistant_message", "reasoning", "proposed_plan"]);
@@ -183,7 +193,7 @@ export function decodeCompactIds<T>(frame: T): T {
             val[i] = table[idx];
           }
         }
-      } else if (key === "item" && isPlainObject(val)) {
+      } else if ((key === "item" || key === "payload") && isPlainObject(val)) {
         hydrateObject(val);
       }
     }
@@ -279,34 +289,50 @@ function extractModelText(item: PlainObject): string {
 
 function extractToolInputText(item: PlainObject): string {
   if (typeof item.type !== "string" || MODEL_OUTPUT_ITEM_TYPES.has(item.type)) return "";
+  if (NON_TOOL_ITEM_TYPES.has(item.type)) return "";
   if (item.type === "command_execution") {
     return typeof item.input === "string" ? item.input : "";
   }
   if (item.type === "file_change") {
     if (typeof item.newStr === "string" && item.newStr.length > 0) return item.newStr;
-    if (typeof item.diffStr === "string") return item.diffStr;
-    return "";
+    if (typeof item.diffStr === "string" && item.diffStr.length > 0) return item.diffStr;
+    return typeof item.fileName === "string" ? item.fileName : "";
   }
   if (item.type === "file_search") {
     return typeof item.pattern === "string" ? item.pattern : "";
   }
   if (item.type === "web_search") {
-    return typeof item.query === "string" ? item.query : "";
+    if (typeof item.query === "string" && item.query.length > 0) return item.query;
+    if (Array.isArray(item.patterns)) {
+      return item.patterns.filter((p): p is string => typeof p === "string").join(" ");
+    }
+    return "";
+  }
+  if (item.type === "subagent") {
+    return typeof item.prompt === "string" ? item.prompt : "";
   }
   if (
     item.type === "dynamic_tool" ||
     item.type === "dynamic_tool_call" ||
     item.type === "mcp_tool_call"
   ) {
-    if (typeof item.input === "string") return item.input;
-    if (typeof item.arguments === "string") return item.arguments;
-    if (isPlainObject(item.input)) {
+    if (typeof item.input === "string" && item.input.length > 0) return item.input;
+    if (typeof item.arguments === "string" && item.arguments.length > 0) return item.arguments;
+    if (isPlainObject(item.input) || Array.isArray(item.input)) {
       try {
         return JSON.stringify(item.input);
       } catch {
         return "";
       }
     }
+    if (isPlainObject(item.arguments)) {
+      try {
+        return JSON.stringify(item.arguments);
+      } catch {
+        return "";
+      }
+    }
+    if (typeof item.viewedImagePath === "string") return item.viewedImagePath;
   }
   return "";
 }
@@ -647,10 +673,12 @@ function computeTurnMetrics(
       const itemStart =
         typeof item.startedAtMs === "number" ? item.startedAtMs : parseTimestampMs(item.startedAt);
 
+      const hasObservedOutput = item.observedTextLen > 0 || item.observedInputLen > 0;
       if (
         itemStart !== null &&
         itemStart >= startMs &&
         ((item.type && MODEL_OUTPUT_ITEM_TYPES.has(item.type)) || item._isTool) &&
+        (!isRunning || hasObservedOutput) &&
         (firstTokenAtMs === null || itemStart < firstTokenAtMs)
       ) {
         firstTokenAtMs = itemStart;
@@ -1230,32 +1258,37 @@ export class TpsStore implements TpsStoreLike {
       threadState.messageToTurn.set(merged.id, nextTurnId);
     }
 
-    if (!fromSnapshot) {
-      const turn =
-        (nextTurnId ? threadState.turns.get(nextTurnId) : null) ||
+    const turn = fromSnapshot
+      ? nextTurnId
+        ? threadState.turns.get(nextTurnId) || null
+        : null
+      : (nextTurnId ? threadState.turns.get(nextTurnId) : null) ||
         this._findRunningTurn(threadState);
-      if (turn && (turn.status === "running" || turn.status === "pending")) {
-        const textDelta =
-          modelText.length > prevObservedTextLen ? modelText.slice(prevObservedTextLen) : "";
-        const inputDelta =
-          toolInputText.length > prevObservedInputLen
-            ? toolInputText.slice(prevObservedInputLen)
-            : "";
-        const est = estimateTokensFromText(textDelta) + estimateTokensFromText(inputDelta);
-        if (est > 0) {
-          const atMs = merged.updatedAtMs ?? merged.startedAtMs ?? this.now();
-          const prevRefMs =
-            (existing && existing.updatedAtMs) ||
-            merged.startedAtMs ||
-            turn.lastOutputAtMs ||
-            turn.startedAtMs ||
-            atMs - SERIES_BASE_BUCKET_MS;
-          const spanMs = Math.max(
-            SERIES_BASE_BUCKET_MS,
-            Math.min(4000, Math.max(0, atMs - prevRefMs) || SERIES_BASE_BUCKET_MS),
-          );
-          this._recordOutputTokens(threadState, turn, est, atMs, spanMs);
-        }
+    if (turn && (turn.status === "running" || turn.status === "pending")) {
+      const textDelta =
+        modelText.length > prevObservedTextLen ? modelText.slice(prevObservedTextLen) : "";
+      const inputDelta =
+        toolInputText.length > prevObservedInputLen
+          ? toolInputText.slice(prevObservedInputLen)
+          : "";
+      const est = estimateTokensFromText(textDelta) + estimateTokensFromText(inputDelta);
+      if (est > 0) {
+        const atMs =
+          merged.updatedAtMs ??
+          merged.startedAtMs ??
+          (fromSnapshot ? turn.startedAtMs : null) ??
+          this.now();
+        const prevRefMs =
+          (existing && existing.updatedAtMs) ||
+          merged.startedAtMs ||
+          turn.lastOutputAtMs ||
+          turn.startedAtMs ||
+          atMs - SERIES_BASE_BUCKET_MS;
+        const spanMs = Math.max(
+          SERIES_BASE_BUCKET_MS,
+          Math.min(4000, Math.max(0, atMs - prevRefMs) || SERIES_BASE_BUCKET_MS),
+        );
+        this._recordOutputTokens(threadState, turn, est, atMs, spanMs);
       }
     }
 
@@ -1424,6 +1457,11 @@ export class TpsStore implements TpsStoreLike {
       threadState.model = modelSelection.model;
     }
 
+    if (Array.isArray(projection.providerTurns)) {
+      for (const turn of projection.providerTurns) {
+        this._upsertTurn(threadState, turn);
+      }
+    }
     if (Array.isArray(projection.turnItems)) {
       for (const item of projection.turnItems) {
         this._upsertItem(threadState, item, { fromSnapshot: true });
@@ -1432,11 +1470,6 @@ export class TpsStore implements TpsStoreLike {
     if (Array.isArray(projection.visibleTurnItems)) {
       for (const entry of projection.visibleTurnItems) {
         this._upsertItem(threadState, entry, { fromSnapshot: true });
-      }
-    }
-    if (Array.isArray(projection.providerTurns)) {
-      for (const turn of projection.providerTurns) {
-        this._upsertTurn(threadState, turn);
       }
     }
 

@@ -1,51 +1,61 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 /**
- * Builds a monotone cubic Hermite spline path so the TPS curve is smooth
- * without ever overshooting below 0 or inventing false peaks.
+ * Builds a silky smooth Catmull-Rom cubic Bezier curve clamped softly to
+ * [minY, maxY] so it always reads as a fluid curve (never sharp polyline
+ * corners) while never overshooting below the baseline.
  */
-function buildMonotonePath(coords) {
+function buildSmoothCurvePath(coords, minY, maxY, tension = 0.32) {
   const n = coords.length;
   if (n === 0) return "";
   if (n === 1) return `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
   if (n === 2) {
-    return `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)} L ${coords[1].x.toFixed(2)} ${coords[1].y.toFixed(2)}`;
+    const p0 = coords[0];
+    const p1 = coords[1];
+    const dx = (p1.x - p0.x) * 0.45;
+    return `M ${p0.x.toFixed(2)} ${p0.y.toFixed(2)} C ${(p0.x + dx).toFixed(2)} ${p0.y.toFixed(2)}, ${(p1.x - dx).toFixed(2)} ${p1.y.toFixed(2)}, ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`;
   }
 
-  const dx = new Array(n - 1);
-  const dy = new Array(n - 1);
-  const slope = new Array(n - 1);
+  const clampY = (y) => Math.max(minY, Math.min(maxY, y));
+  let d = `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
+
   for (let i = 0; i < n - 1; i++) {
-    dx[i] = Math.max(0.001, coords[i + 1].x - coords[i].x);
-    dy[i] = coords[i + 1].y - coords[i].y;
-    slope[i] = dy[i] / dx[i];
+    const p0 = coords[Math.max(0, i - 1)];
+    const p1 = coords[i];
+    const p2 = coords[i + 1];
+    const p3 = coords[Math.min(n - 1, i + 2)];
+
+    const dx = p2.x - p1.x;
+    const cp1x = p1.x + Math.max(0, Math.min(dx * 0.5, (p2.x - p0.x) * tension));
+    const cp1y = clampY(p1.y + (p2.y - p0.y) * tension);
+    const cp2x = p2.x - Math.max(0, Math.min(dx * 0.5, (p3.x - p1.x) * tension));
+    const cp2y = clampY(p2.y - (p3.y - p1.y) * tension);
+
+    d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
   }
 
-  const tangents = new Array(n);
-  tangents[0] = slope[0];
-  tangents[n - 1] = slope[n - 2];
-  for (let i = 1; i < n - 1; i++) {
-    if (slope[i - 1] * slope[i] <= 0) {
-      tangents[i] = 0;
-    } else {
-      const w1 = 2 * dx[i] + dx[i - 1];
-      const w2 = dx[i] + 2 * dx[i - 1];
-      tangents[i] = (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i]);
+  return d;
+}
+
+/**
+ * Lightly resamples sparse step-like series (e.g. historical snapshots with
+ * abrupt tool-pause cliffs) into softly eased curve control points.
+ */
+function smoothSeriesPoints(series) {
+  if (!Array.isArray(series) || series.length <= 2) return series || [];
+  const out = series.map((pt) => ({ ...pt }));
+  // Apply one gentle Gaussian-like pass on interior non-zero points for organic curvature
+  if (out.length >= 4) {
+    const nextTps = out.map((p) => p.tps);
+    for (let i = 1; i < out.length - 1; i++) {
+      if (out[i].phase === "tool" && out[i].tps <= 0.1) continue;
+      nextTps[i] = out[i - 1].tps * 0.2 + out[i].tps * 0.6 + out[i + 1].tps * 0.2;
+    }
+    for (let i = 1; i < out.length - 1; i++) {
+      out[i].tps = Number(nextTps[i].toFixed(1));
     }
   }
-
-  let d = `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
-  for (let i = 0; i < n - 1; i++) {
-    const p0 = coords[i];
-    const p1 = coords[i + 1];
-    const h = dx[i] / 3;
-    const cp1x = p0.x + h;
-    const cp1y = p0.y + tangents[i] * h;
-    const cp2x = p1.x - h;
-    const cp2y = p1.y - tangents[i + 1] * h;
-    d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`;
-  }
-  return d;
+  return out;
 }
 
 function formatSec(sec) {
@@ -56,34 +66,58 @@ function formatSec(sec) {
   return `${m}m ${s}s`;
 }
 
-export function TpsCurveChart({ series, avgTps, isRunning, t, formatTps, formatTokens, onHoverPoint }) {
+export function TpsCurveChart({
+  series,
+  avgTps,
+  isRunning,
+  t,
+  formatTps,
+  formatTokens,
+  onHoverPoint,
+}) {
   const wrapRef = useRef(null);
   const [hoverIdx, setHoverIdx] = useState(null);
+  const [canvasWidth, setCanvasWidth] = useState(232);
 
-  const width = 260;
-  const height = 78;
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof ResizeObserver !== "function") return;
+    const update = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 40) setCanvasWidth(w);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const width = canvasWidth;
+  const height = 82;
   const padTop = 8;
   const padBottom = 6;
-  const padX = 3;
-  const plotW = width - padX * 2;
+  const padX = 2;
+  const plotW = Math.max(20, width - padX * 2);
   const plotH = height - padTop - padBottom;
 
   const chart = useMemo(() => {
     if (!Array.isArray(series) || series.length === 0) return null;
-    const maxSec = Math.max(0.5, series[series.length - 1].elapsedSec || 0.5);
+    const smoothed = smoothSeriesPoints(series);
+    const maxSec = Math.max(0.5, smoothed[smoothed.length - 1].elapsedSec || 0.5);
     let peakTps = avgTps || 0;
-    for (let i = 0; i < series.length; i++) {
-      if (series[i].tps > peakTps) peakTps = series[i].tps;
+    for (let i = 0; i < smoothed.length; i++) {
+      if (smoothed[i].tps > peakTps) peakTps = smoothed[i].tps;
     }
-    const yMax = Math.max(10, peakTps * 1.16);
+    const yMax = Math.max(10, peakTps * 1.18);
+    const baselineY = padTop + plotH;
 
-    const coords = series.map((pt, idx) => {
+    const coords = smoothed.map((pt, idx) => {
       const ratioX =
-        series.length === 1
+        smoothed.length === 1
           ? 0.5
           : maxSec > 0
             ? Math.max(0, Math.min(1, pt.elapsedSec / maxSec))
-            : idx / (series.length - 1);
+            : idx / (smoothed.length - 1);
       const ratioY = Math.max(0, Math.min(1, pt.tps / yMax));
       return {
         x: padX + ratioX * plotW,
@@ -92,8 +126,7 @@ export function TpsCurveChart({ series, avgTps, isRunning, t, formatTps, formatT
       };
     });
 
-    const linePath = buildMonotonePath(coords);
-    const baselineY = padTop + plotH;
+    const linePath = buildSmoothCurvePath(coords, padTop, baselineY, 0.28);
     const first = coords[0];
     const last = coords[coords.length - 1];
     const areaPath = `${linePath} L ${last.x.toFixed(2)} ${baselineY.toFixed(2)} L ${first.x.toFixed(2)} ${baselineY.toFixed(2)} Z`;
@@ -110,7 +143,7 @@ export function TpsCurveChart({ series, avgTps, isRunning, t, formatTps, formatT
       peakTps,
       baselineY,
     };
-  }, [series, avgTps]);
+  }, [series, avgTps, plotW]);
 
   const handlePointerMove = (e) => {
     if (!chart || !wrapRef.current) return;
@@ -136,25 +169,11 @@ export function TpsCurveChart({ series, avgTps, isRunning, t, formatTps, formatT
   };
 
   if (!chart) {
-    return (
-      <div className="t3p-chart-empty" aria-label={t("emptyCurve")}>
-        <svg viewBox={`0 0 ${width} ${height}`} className="t3p-chart-svg" preserveAspectRatio="none">
-          <line
-            x1={padX}
-            y1={padTop + plotH - 6}
-            x2={width - padX}
-            y2={padTop + plotH - 6}
-            className="t3p-chart-idle-line"
-          />
-        </svg>
-        <span className="t3p-chart-empty-label">{t("emptyCurve")}</span>
-      </div>
-    );
+    return null;
   }
 
   const active = hoverIdx !== null && chart.coords[hoverIdx] ? chart.coords[hoverIdx] : null;
   const activePctX = active ? (active.x / width) * 100 : 0;
-  // Place tooltip on the opposite half inside the chart canvas so it never clips or covers the header
   const tooltipSide = activePctX > 52 ? "left" : "right";
   const gradId = isRunning ? "t3p-grad-live" : "t3p-grad-done";
 
@@ -166,20 +185,15 @@ export function TpsCurveChart({ series, avgTps, isRunning, t, formatTps, formatT
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
       >
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          className="t3p-chart-svg"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
+        <svg viewBox={`0 0 ${width} ${height}`} className="t3p-chart-svg" aria-hidden="true">
           <defs>
             <linearGradient id="t3p-grad-live" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="var(--t3p-live-accent)" stopOpacity="0.26" />
-              <stop offset="100%" stopColor="var(--t3p-live-accent)" stopOpacity="0.01" />
+              <stop offset="100%" stopColor="var(--t3p-live-accent)" stopOpacity="0" />
             </linearGradient>
             <linearGradient id="t3p-grad-done" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--t3p-done-accent)" stopOpacity="0.18" />
-              <stop offset="100%" stopColor="var(--t3p-done-accent)" stopOpacity="0.01" />
+              <stop offset="0%" stopColor="var(--t3p-done-accent)" stopOpacity="0.16" />
+              <stop offset="100%" stopColor="var(--t3p-done-accent)" stopOpacity="0" />
             </linearGradient>
           </defs>
 
@@ -194,7 +208,7 @@ export function TpsCurveChart({ series, avgTps, isRunning, t, formatTps, formatT
           )}
 
           <path d={chart.areaPath} fill={`url(#${gradId})`} className="t3p-chart-area" />
-          <path d={chart.linePath} className="t3p-chart-line" vectorEffect="non-scaling-stroke" />
+          <path d={chart.linePath} className="t3p-chart-line" />
 
           {active && (
             <line
@@ -203,7 +217,6 @@ export function TpsCurveChart({ series, avgTps, isRunning, t, formatTps, formatT
               x2={active.x}
               y2={chart.baselineY}
               className="t3p-chart-crosshair"
-              vectorEffect="non-scaling-stroke"
             />
           )}
         </svg>
@@ -237,7 +250,6 @@ export function TpsCurveChart({ series, avgTps, isRunning, t, formatTps, formatT
 
       <div className="t3p-chart-axis t3p-mono">
         <span>0s</span>
-        <span>{t("peakLabel", { tps: formatTps(chart.peakTps) })}</span>
         <span>{formatSec(chart.maxSec)}</span>
       </div>
     </div>

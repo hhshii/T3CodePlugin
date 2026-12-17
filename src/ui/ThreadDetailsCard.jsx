@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Settings2 } from "lucide-react";
 import { TpsCurveChart } from "./TpsCurveChart.jsx";
 import { SettingsPopover } from "./SettingsPopover.jsx";
@@ -22,12 +22,18 @@ export function ThreadDetailsCard({
   const isRunning = Boolean(turn?.isRunning);
   const waitingOnTool = Boolean(turn?.waitingOnTool);
   const ttftPending = Boolean(turn?.ttftPending);
+  const series = turn?.tpsSeries || [];
+  const hasCurve = series.length > 0;
 
-  const dotClass = waitingOnTool
-    ? "is-tool"
-    : isRunning
-      ? "is-running"
-      : "";
+  const peakTps = useMemo(() => {
+    let max = turn?.genTps || 0;
+    for (let i = 0; i < series.length; i++) {
+      if (series[i].tps > max) max = series[i].tps;
+    }
+    return max;
+  }, [series, turn?.genTps]);
+
+  const dotClass = waitingOnTool ? "is-tool" : isRunning ? "is-running" : "";
 
   const displayNumber = hoveredPoint
     ? hoveredPoint.phase === "tool" && hoveredPoint.tps <= 0.1
@@ -37,20 +43,30 @@ export function ThreadDetailsCard({
       ? `${turn.isEstimated ? "~" : ""}${engine.formatTps(turn.displayTps)}`
       : null;
 
-  const ttftText =
-    turn && turn.liveTtftMs !== null
-      ? `TTFT ${engine.formatTtft(turn.liveTtftMs)}${ttftPending ? "…" : ""}`
-      : null;
-
-  const tokensText =
-    turn && turn.outputTokens > 0
-      ? `${turn.isEstimated ? "~" : ""}${engine.formatTokens(turn.outputTokens)} tok`
-      : null;
-
-  const durationText = turn && turn.genMs > 0 ? engine.formatDuration(turn.genMs) : null;
+  const metaItems = [];
+  if (turn && turn.liveTtftMs !== null) {
+    metaItems.push(
+      t("firstTokenLabel", {
+        ttft: `${engine.formatTtft(turn.liveTtftMs)}${ttftPending ? "…" : ""}`,
+      })
+    );
+  }
+  if (turn && turn.outputTokens > 0) {
+    metaItems.push(
+      t("outputLabel", {
+        tokens: `${turn.isEstimated ? "~" : ""}${engine.formatTokens(turn.outputTokens)}`,
+      })
+    );
+  }
+  if (peakTps > 0) {
+    metaItems.push(t("peakLabel", { tps: engine.formatTps(peakTps) }));
+  }
 
   return (
-    <section className="t3p-card" aria-label={t("title")}>
+    <section
+      className={`t3p-card${!hasCurve && !ttftPending ? " is-empty" : ""}`}
+      aria-label={t("title")}
+    >
       <div className="t3p-card-header">
         <div className="t3p-card-metric">
           <span className={`t3p-dot ${dotClass}`} aria-hidden="true" />
@@ -67,6 +83,7 @@ export function ThreadDetailsCard({
           ) : (
             <span className="t3p-speed-group">
               <span className="t3p-speed-idle">{t("title")}</span>
+              <span className="t3p-speed-unit">{t("emptyState")}</span>
             </span>
           )}
         </div>
@@ -75,9 +92,7 @@ export function ThreadDetailsCard({
           {isRunning && !waitingOnTool && !ttftPending && (
             <span className="t3p-pill-tag is-live">{t("liveBadge")}</span>
           )}
-          {waitingOnTool && (
-            <span className="t3p-pill-tag is-tool">{t("toolWait")}</span>
-          )}
+          {waitingOnTool && <span className="t3p-pill-tag is-tool">{t("toolWait")}</span>}
           <SettingsPopover
             open={settingsOpen}
             onOpenChange={onSettingsOpenChange}
@@ -107,22 +122,21 @@ export function ThreadDetailsCard({
         </div>
       </div>
 
-      <TpsCurveChart
-        series={turn?.tpsSeries || []}
-        avgTps={turn?.genTps || 0}
-        isRunning={isRunning}
-        t={t}
-        formatTps={engine.formatTps}
-        formatTokens={engine.formatTokens}
-        onHoverPoint={setHoveredPoint}
-      />
+      {hasCurve && (
+        <TpsCurveChart
+          series={series}
+          avgTps={turn?.genTps || 0}
+          isRunning={isRunning}
+          t={t}
+          formatTps={engine.formatTps}
+          formatTokens={engine.formatTokens}
+          onHoverPoint={setHoveredPoint}
+        />
+      )}
 
-      {(ttftText || tokensText || durationText) && (
+      {metaItems.length > 0 && (
         <div className="t3p-card-footer t3p-mono">
-          <span className="t3p-card-footer-left">
-            {[ttftText, tokensText].filter(Boolean).join(" · ")}
-          </span>
-          {durationText && <span className="t3p-card-footer-right">{durationText}</span>}
+          <span className="t3p-card-footer-left">{metaItems.join(" · ")}</span>
         </div>
       )}
     </section>

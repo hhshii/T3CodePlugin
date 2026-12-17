@@ -52,6 +52,11 @@
   user-select: none;
 }
 
+.t3p-card.is-empty {
+  padding: 9px 14px;
+  gap: 0;
+}
+
 .t3p-card-header {
   display: flex;
   align-items: center;

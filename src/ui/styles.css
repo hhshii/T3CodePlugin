@@ -53,8 +53,12 @@
 }
 
 .t3p-card.is-empty {
-  padding: 9px 14px;
+  padding: 8px 14px;
   gap: 0;
+}
+
+.t3p-card.is-empty .t3p-card-head {
+  align-items: center;
 }
 
 .t3p-card-head {

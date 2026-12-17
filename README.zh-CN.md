@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="assets/icon.png" width="112" height="112" alt="T3CodePlugin 图标">
+  <img src="assets/icon.png" width="112" height="112" alt="T3HUD 图标">
 </p>
 
-<h1 align="center">T3CodePlugin</h1>
+<h1 align="center">T3HUD</h1>
 
-<p align="center">适用于 T3 Code 桌面端的极简实时 TPS 监控插件。</p>
+<p align="center">适用于 T3 Code 桌面端的极简 HUD 与通用前端插件套件。</p>
 
 <p align="center">
   <a href="README.md" lang="en">English</a> · <strong>简体中文</strong>
@@ -14,9 +14,9 @@
   支持 T3 Code 桌面端（macOS） · Vite+ · TypeScript · React + Radix UI
 </p>
 
-## 关于 T3CodePlugin
+## 关于 T3HUD
 
-T3CodePlugin 通过 T3 Code 官方的 **View → Use Custom Frontend…** 入口，在本机已安装的官方前端之上叠加极简、原生的 TPS 监控视图。它仅以只读方式监听原生 WebSocket RPC 事件流，不修改后端服务、数据库或 `.app` 安装包。
+T3HUD 通过 T3 Code 官方的 **View → Use Custom Frontend…** 入口，在本机已安装的官方前端之上叠加极简、原生的 HUD 与可扩展插件底座（首个内置模块为实时 Decode TPS 监控）。它仅以只读方式监听原生 WebSocket RPC 事件流，不修改后端服务、数据库或 `.app` 安装包。
 
 ## 两种专注模式
 
@@ -35,21 +35,21 @@ T3CodePlugin 通过 T3 Code 官方的 **View → Use Custom Frontend…** 入口
 1. 克隆仓库、安装依赖并将自定义前端构建到 `dist/` 目录：
 
 ```sh
-git clone https://github.com/hhshii/T3CodePlugin.git
-cd T3CodePlugin
+git clone https://github.com/hhshii/T3HUD.git
+cd T3HUD
 npm install
 npm run build
 ```
 
 2. 打开 **T3 Code 桌面端**，在菜单栏选择 **View → Use Custom Frontend…**。
-3. 填入生成的 `dist` 目录绝对路径（例如 `/path/to/T3CodePlugin/dist`），或点击 **Browse…** 选择目录。
+3. 填入生成的 `dist` 目录绝对路径（例如 `/path/to/T3HUD/dist`），或点击 **Browse…** 选择目录。
 4. 点击 **Trust and Use** 即可生效。
 
 随时可通过 **View → Restore Bundled Frontend** 一键恢复官方界面。升级 T3 Code 桌面端后，执行 `npm run build:clean` 即可重新提取最新版官方前端。
 
 ## 隐私与安全
 
-T3CodePlugin 完全在你的本机 T3 Code 桌面窗口内运行，不发起任何外部网络请求，不改写 T3 Code 数据库或应用本体；模型速度历史和展示偏好仅保存在本地 `localStorage` 中。
+T3HUD 完全在你的本机 T3 Code 桌面窗口内运行，不发起任何外部网络请求，不改写 T3 Code 数据库或应用本体；模型速度历史和展示偏好仅保存在本地 `localStorage` 中。
 
 ## 本地开发
 
@@ -83,4 +83,4 @@ npm run build:clean
 
 ## 反馈与交流
 
-如有问题或新功能建议，欢迎前往 [GitHub Issues](https://github.com/hhshii/T3CodePlugin/issues) 提出。
+如有问题或新功能建议，欢迎前往 [GitHub Issues](https://github.com/hhshii/T3HUD/issues) 提出。

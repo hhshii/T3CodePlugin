@@ -1,8 +1,8 @@
 {
-  "name": "t3-code-plugin",
+  "name": "t3-hud",
   "version": "0.0.1",
   "private": true,
-  "description": "Minimalist React + Radix UI + TypeScript TPS plugin for T3 Code Desktop, powered by Vite+.",
+  "description": "Minimalist React + Radix UI + TypeScript HUD & plugin kit for T3 Code Desktop, powered by Vite+.",
   "type": "module",
   "scripts": {
     "build": "vp build",

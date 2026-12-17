@@ -1,5 +1,5 @@
 /**
- * T3CodePlugin — Core Plugin Host (TypeScript).
+ * T3HUD — Core Plugin Host (TypeScript).
  *
  * Provides shared infrastructure for all T3 Code Custom Frontend plugins:
  * - Single transparent WebSocket RPC tap (outbound + inbound JSON frames)
@@ -841,7 +841,7 @@ export function createPluginHost(options: CreatePluginHostOptions = {}): PluginH
         }
       };
     } catch (err) {
-      console.error(`[T3CodePlugin] Failed to mount plugin "${record.def.id}":`, err);
+      console.error(`[T3HUD] Failed to mount plugin "${record.def.id}":`, err);
       while (disposers.length > 0) {
         try {
           disposers.pop()?.();
@@ -857,7 +857,7 @@ export function createPluginHost(options: CreatePluginHostOptions = {}): PluginH
     try {
       record.dispose();
     } catch (err) {
-      console.error(`[T3CodePlugin] Failed to dispose plugin "${record.def.id}":`, err);
+      console.error(`[T3HUD] Failed to dispose plugin "${record.def.id}":`, err);
     }
   }
 
@@ -976,12 +976,13 @@ if (typeof globalThis !== "undefined") {
     createPluginHost,
     resolveDictionaryLocale,
   };
-  if (typeof window !== "undefined" && !globalThis.T3CodePlugin) {
+  if (typeof window !== "undefined" && !globalThis.T3HUD && !globalThis.T3CodePlugin) {
     const globalHost = createPluginHost();
     globalHost.installWebSocketTap(globalThis);
     globalHost.installNavigationTap();
     globalHost.installLocaleObserver();
     globalHost.syncActiveThreadFromLocation();
+    globalThis.T3HUD = globalHost;
     globalThis.T3CodePlugin = globalHost;
   }
 }

@@ -1,5 +1,5 @@
 /**
- * Repeatable performance benchmark for T3CodePlugin (RPC ingestion,
+ * Repeatable performance benchmark for T3HUD (RPC ingestion,
  * snapshot batching, streaming text-delta throughput, and time-series summary reads).
  *
  * Usage:

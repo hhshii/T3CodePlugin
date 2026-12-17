@@ -149,7 +149,7 @@ function ensureBaseFrontendExtracted(distDir: string, forceClean: boolean): void
     const baseHtml = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
     fs.writeFileSync(baseHtmlPath, baseHtml, "utf8");
     fs.writeFileSync(baseMetaPath, JSON.stringify(expectedMeta, null, 2), "utf8");
-    console.log(`[T3CodePlugin] Extracted ${count} bundled frontend files from:\n  ${asarPath}`);
+    console.log(`[T3HUD] Extracted ${count} bundled frontend files from:\n  ${asarPath}`);
   } finally {
     fs.closeSync(fd);
   }
@@ -218,7 +218,7 @@ export function t3CustomFrontendPlugin(options: T3AsarPluginOptions): Plugin {
 
       const buildTag = hash.digest("hex").slice(0, 10);
       const suffix = `?v=${buildTag}`;
-      const tags = ["    <!-- T3CodePlugin Host & React UI (built with Vite+ & TypeScript) -->"];
+      const tags = ["    <!-- T3HUD Host & React UI (built with Vite+ & TypeScript) -->"];
 
       for (const entry of CORE_ENTRIES) {
         tags.push(`    <script src="/t3-plugin/core/${entry.out}${suffix}"></script>`);
@@ -245,7 +245,7 @@ export function t3CustomFrontendPlugin(options: T3AsarPluginOptions): Plugin {
       fs.writeFileSync(path.join(distDir, "index.html"), patchedHtml, "utf8");
       const elapsed = Date.now() - buildStartedAt;
       console.log(
-        `[T3CodePlugin] Built custom frontend (Vite+ · React · TypeScript) in ${elapsed}ms -> ${distDir}`,
+        `[T3HUD] Built custom frontend (Vite+ · React · TypeScript) in ${elapsed}ms -> ${distDir}`,
       );
     },
   };

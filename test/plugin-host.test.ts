@@ -13,7 +13,7 @@ function makeMemoryStorage(): StorageLike {
   };
 }
 
-describe("T3CodePlugin Host", () => {
+describe("T3HUD Host", () => {
   it("registers plugins, fans out RPC frames, and handles enable/disable lifecycle", () => {
     const storage = makeMemoryStorage();
     const host = createPluginHost({ storage, windowObj: null, documentObj: null });

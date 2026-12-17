@@ -1,5 +1,5 @@
 /**
- * T3CodePlugin — Core TPS (Tokens Per Second) calculation & state engine (TypeScript).
+ * T3HUD — Core TPS (Tokens Per Second) calculation & state engine (TypeScript).
  *
  * Pure, dependency-free module usable both in the browser (attaches to
  * `globalThis.T3TpsEngine`) and in Vitest / Node.js via typed ESM exports.

@@ -259,6 +259,7 @@ export interface GlobalT3TpsDebug {
 }
 
 declare global {
+  var T3HUD: PluginHost | undefined;
   var T3CodePlugin: PluginHost | undefined;
   var T3CodePluginHostFactory:
     | {

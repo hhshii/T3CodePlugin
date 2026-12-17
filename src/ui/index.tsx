@@ -5,10 +5,10 @@ import { App } from "./App.tsx";
 import "./styles.css";
 
 (function bootstrapT3PluginUi() {
-  const Host = globalThis.T3CodePlugin;
+  const Host = globalThis.T3HUD ?? globalThis.T3CodePlugin;
   const Engine = globalThis.T3TpsEngine;
   if (!Host || !Engine) {
-    console.warn("[T3CodePlugin] Host or T3TpsEngine unavailable; UI skipped.");
+    console.warn("[T3HUD] Host or T3TpsEngine unavailable; UI skipped.");
     return;
   }
 

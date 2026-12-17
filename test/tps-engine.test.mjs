@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import "../src/plugins/monitor/tps-engine.js";
+import "../src/core/tps-engine.js";
 
 const {
   TpsStore,
@@ -215,6 +215,9 @@ describe("TpsStore end-to-end RPC flow", () => {
     assert.ok(Math.abs(doneSummary.currentTurn.decodeTps - 400 / 3) < 0.01);
     assert.equal(doneSummary.currentTurn.genTps, 100);
     assert.equal(doneSummary.currentTurn.wallTps, 40);
+    assert.ok(Array.isArray(doneSummary.currentTurn.tpsSeries));
+    assert.ok(doneSummary.currentTurn.tpsSeries.length >= 2);
+    assert.ok(doneSummary.currentTurn.tpsSeries.every((p) => Number.isFinite(p.elapsedSec) && Number.isFinite(p.tps)));
 
     const leaderboard = store.getModelLeaderboard();
     assert.equal(leaderboard.length, 1);
@@ -321,6 +324,10 @@ describe("TpsStore end-to-end RPC flow", () => {
     assert.equal(snapSummary.currentTurn.ttftMs, 620);
     assert.equal(snapSummary.currentTurn.decodeMs, 3000);
     assert.equal(snapSummary.currentTurn.decodeTps, 100);
+    assert.ok(Array.isArray(snapSummary.currentTurn.tpsSeries));
+    assert.ok(snapSummary.currentTurn.tpsSeries.length >= 3);
+    assert.equal(snapSummary.currentTurn.tpsSeries[0].elapsedSec, 0);
+    assert.equal(snapSummary.currentTurn.tpsSeries[0].tps, 0);
   });
 
   it("formats durations and model names cleanly", () => {

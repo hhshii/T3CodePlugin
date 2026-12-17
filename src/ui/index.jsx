@@ -1,0 +1,83 @@
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { App } from "./App.jsx";
+import "./styles.css";
+
+(function bootstrapT3PluginUi() {
+  const Host = globalThis.T3CodePlugin;
+  const Engine = globalThis.T3TpsEngine;
+  if (!Host || !Engine) {
+    console.warn("[T3CodePlugin] Host or T3TpsEngine unavailable; UI skipped.");
+    return;
+  }
+
+  Host.registerPlugin({
+    id: "tps-monitor",
+    name: "TPS Monitor",
+    version: "0.4.0",
+    description: "Minimalist TPS curve in Thread Details and live tok/s next to the model picker.",
+    defaultEnabled: true,
+
+    setup(ctx) {
+      const store = new Engine.TpsStore({
+        storage: ctx.storage,
+      });
+
+      const initialThreadId = ctx.getActiveThreadId();
+      if (initialThreadId) {
+        store.setActiveThreadId(initialThreadId);
+      }
+
+      ctx.onRpcOutbound((raw, parsed) => {
+        if (parsed !== null) {
+          if (parsed.length > 0) store.handleOutboundMessage(raw, parsed);
+        } else {
+          store.handleOutboundMessage(raw);
+        }
+      });
+
+      ctx.onRpcInbound((raw, parsed) => {
+        if (parsed !== null) {
+          if (parsed.length > 0) store.handleInboundMessage(raw, parsed);
+        } else {
+          store.handleInboundMessage(raw);
+        }
+      });
+
+      ctx.onThreadChange((threadId) => store.setActiveThreadId(threadId));
+
+      globalThis.__T3_TPS__ = {
+        store,
+        engine: Engine,
+        getSummary: () => store.getThreadSummary(),
+        getLeaderboard: () => store.getModelLeaderboard(),
+      };
+
+      let reactRoot = null;
+      let container = null;
+
+      ctx.onDomReady(() => {
+        if (document.getElementById("t3-plugin-react-root")) return;
+        container = document.createElement("div");
+        container.id = "t3-plugin-react-root";
+        container.style.display = "contents";
+        document.body.appendChild(container);
+        reactRoot = createRoot(container);
+        reactRoot.render(<App host={ctx.host} engine={Engine} store={store} />);
+      });
+
+      return {
+        dispose() {
+          if (reactRoot) {
+            reactRoot.unmount();
+            reactRoot = null;
+          }
+          if (container && container.parentNode) {
+            container.parentNode.removeChild(container);
+            container = null;
+          }
+        },
+      };
+    },
+  });
+})();

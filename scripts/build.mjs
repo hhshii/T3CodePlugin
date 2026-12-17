@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 /**
- * Builds the T3CodePlugin Custom Frontend directory (`dist/`) by extracting
- * the official bundled client from the installed T3 Code desktop app's
- * `app.asar` and injecting the core plugin host + every plugin discovered
- * under `src/plugins/<name>/manifest.json`.
+ * Builds the T3CodePlugin Custom Frontend directory (`dist/`) by:
+ * 1. Extracting the official bundled client from the installed T3 Code desktop
+ *    app's `app.asar` (incrementally cached via `.t3-base-meta.json`).
+ * 2. Copying the synchronous WebSocket tap + TPS engine (`src/core/*`).
+ * 3. Bundling the React + Radix UI frontend (`src/ui/index.jsx`) via esbuild.
+ * 4. Injecting styles & scripts into `dist/index.html` right before T3 boots.
  *
  * Usage:
  *   node scripts/build.mjs           # Build once (incremental if app.asar unchanged)
@@ -15,19 +17,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as esbuild from "esbuild";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
 const SRC_DIR = path.join(PROJECT_ROOT, "src");
 const CORE_DIR = path.join(SRC_DIR, "core");
-const PLUGINS_DIR = path.join(SRC_DIR, "plugins");
+const UI_ENTRY = path.join(SRC_DIR, "ui", "index.jsx");
 const DIST_DIR = path.join(PROJECT_ROOT, "dist");
 const PLUGIN_OUT_DIR = path.join(DIST_DIR, "t3-plugin");
 const BASE_META_PATH = path.join(DIST_DIR, ".t3-base-meta.json");
 const BASE_HTML_PATH = path.join(DIST_DIR, ".index.base.html");
 
-const CORE_STYLES = ["plugin-hud.css"];
-const CORE_SCRIPTS = ["plugin-host.js", "plugin-hud.js"];
+const CORE_SCRIPTS = ["plugin-host.js", "tps-engine.js"];
 
 function findT3Asar() {
   const candidates = [];
@@ -55,10 +57,6 @@ function findT3Asar() {
   );
 }
 
-/**
- * Pure-JS ASAR reader (zero dependencies).
- * ASAR header format: Chromium Pickle wrapping header JSON string.
- */
 function readAsarHeader(fd) {
   const preamble = Buffer.alloc(16);
   fs.readSync(fd, preamble, 0, 16, 0);
@@ -152,68 +150,40 @@ function ensureBaseFrontendExtracted({ forceClean = false } = {}) {
   }
 }
 
-function discoverPlugins() {
-  if (!fs.existsSync(PLUGINS_DIR)) return [];
-  const entries = fs.readdirSync(PLUGINS_DIR, { withFileTypes: true });
-  const discovered = [];
-
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const pluginDir = path.join(PLUGINS_DIR, entry.name);
-    const manifestPath = path.join(pluginDir, "manifest.json");
-    if (!fs.existsSync(manifestPath)) continue;
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    discovered.push({
-      dirName: entry.name,
-      dirPath: pluginDir,
-      id: manifest.id || entry.name,
-      name: manifest.name || entry.name,
-      styles: Array.isArray(manifest.styles) ? manifest.styles : [],
-      scripts: Array.isArray(manifest.scripts) ? manifest.scripts : [],
-    });
-  }
-
-  return discovered.sort((a, b) => a.id.localeCompare(b.id));
-}
-
-function injectPlugins({ cacheBust = "" } = {}) {
-  // Clean previous plugin output directory (and any legacy t3-tps directory)
+async function bundleAndInject({ cacheBust = "", minify = true } = {}) {
   fs.rmSync(PLUGIN_OUT_DIR, { recursive: true, force: true });
   fs.rmSync(path.join(DIST_DIR, "t3-tps"), { recursive: true, force: true });
 
   const coreOutDir = path.join(PLUGIN_OUT_DIR, "core");
+  const uiOutDir = path.join(PLUGIN_OUT_DIR, "ui");
   fs.mkdirSync(coreOutDir, { recursive: true });
+  fs.mkdirSync(uiOutDir, { recursive: true });
 
   const suffix = cacheBust ? `?v=${cacheBust}` : "";
-  const tags = ["    <!-- T3CodePlugin Host & Modules (injected before app bootstrap) -->"];
+  const tags = ["    <!-- T3CodePlugin Host & React UI (injected before app bootstrap) -->"];
 
-  for (const style of CORE_STYLES) {
-    fs.copyFileSync(path.join(CORE_DIR, style), path.join(coreOutDir, style));
-    tags.push(`    <link rel="stylesheet" href="/t3-plugin/core/${style}${suffix}" />`);
-  }
   for (const script of CORE_SCRIPTS) {
     fs.copyFileSync(path.join(CORE_DIR, script), path.join(coreOutDir, script));
     tags.push(`    <script src="/t3-plugin/core/${script}${suffix}"></script>`);
   }
 
-  const plugins = discoverPlugins();
-  for (const plugin of plugins) {
-    const outDir = path.join(PLUGIN_OUT_DIR, "plugins", plugin.dirName);
-    fs.mkdirSync(outDir, { recursive: true });
+  await esbuild.build({
+    entryPoints: [UI_ENTRY],
+    bundle: true,
+    minify,
+    format: "iife",
+    target: ["es2022"],
+    jsx: "automatic",
+    outfile: path.join(uiOutDir, "t3-plugin-ui.js"),
+    define: {
+      "process.env.NODE_ENV": minify ? '"production"' : '"development"',
+    },
+  });
 
-    for (const style of plugin.styles) {
-      fs.copyFileSync(path.join(plugin.dirPath, style), path.join(outDir, style));
-      tags.push(
-        `    <link rel="stylesheet" href="/t3-plugin/plugins/${plugin.dirName}/${style}${suffix}" />`
-      );
-    }
-    for (const script of plugin.scripts) {
-      fs.copyFileSync(path.join(plugin.dirPath, script), path.join(outDir, script));
-      tags.push(
-        `    <script src="/t3-plugin/plugins/${plugin.dirName}/${script}${suffix}"></script>`
-      );
-    }
+  if (fs.existsSync(path.join(uiOutDir, "t3-plugin-ui.css"))) {
+    tags.push(`    <link rel="stylesheet" href="/t3-plugin/ui/t3-plugin-ui.css${suffix}" />`);
   }
+  tags.push(`    <script defer src="/t3-plugin/ui/t3-plugin-ui.js${suffix}"></script>`);
 
   const baseHtml = fs.readFileSync(BASE_HTML_PATH, "utf8");
   const injection = tags.join("\n");
@@ -229,25 +199,21 @@ function injectPlugins({ cacheBust = "" } = {}) {
   }
 
   fs.writeFileSync(path.join(DIST_DIR, "index.html"), patchedHtml, "utf8");
-  return plugins;
 }
 
-function build({ forceClean = false, cacheBust = "" } = {}) {
+async function build({ forceClean = false, cacheBust = "", minify = true } = {}) {
   const start = Date.now();
   ensureBaseFrontendExtracted({ forceClean });
-  const plugins = injectPlugins({ cacheBust });
+  await bundleAndInject({ cacheBust, minify });
   const elapsed = Date.now() - start;
-  const pluginNames = plugins.map((p) => p.id).join(", ") || "none";
-  console.log(
-    `[T3CodePlugin] Built custom frontend (${plugins.length} plugin(s): ${pluginNames}) in ${elapsed}ms -> ${DIST_DIR}`
-  );
+  console.log(`[T3CodePlugin] Built custom frontend (React + Radix UI) in ${elapsed}ms -> ${DIST_DIR}`);
 }
 
 const args = new Set(process.argv.slice(2));
 const forceClean = args.has("--clean");
 const watch = args.has("--watch");
 
-build({ forceClean, cacheBust: watch ? String(Date.now()) : "" });
+await build({ forceClean, cacheBust: watch ? String(Date.now()) : "", minify: !watch });
 
 if (watch) {
   console.log(`[T3CodePlugin] Watching ${SRC_DIR} for changes (T3 Code reloads automatically)...`);
@@ -255,9 +221,9 @@ if (watch) {
   fs.watch(SRC_DIR, { recursive: true }, (_eventType, filename) => {
     if (!filename) return;
     clearTimeout(timer);
-    timer = setTimeout(() => {
+    timer = setTimeout(async () => {
       try {
-        build({ forceClean: false, cacheBust: String(Date.now()) });
+        await build({ forceClean: false, cacheBust: String(Date.now()), minify: false });
       } catch (err) {
         console.error("[T3CodePlugin] Rebuild failed:", err);
       }

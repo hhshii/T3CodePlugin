@@ -178,7 +178,7 @@ describe("T3CodePlugin Host", () => {
     );
   });
 
-  it("persists HUD display mode (floating/sidebar) and notifies listeners", () => {
+  it("persists HUD display mode (thread-details/model-inline), migrates legacy modes, and notifies listeners", () => {
     const storage = makeMemoryStorage();
     const host = createPluginHost({ storage, windowObj: null, documentObj: null });
     const modes = [];
@@ -186,27 +186,28 @@ describe("T3CodePlugin Host", () => {
     host.onHudModeChange((mode) => modes.push(mode));
     host.subscribeHud((reason) => hudReasons.push(reason));
 
-    assert.equal(host.getHudMode(), "floating");
+    assert.equal(host.getHudMode(), "thread-details");
 
-    // Invalid mode is ignored
-    host.setHudMode("invalid-mode");
-    assert.equal(host.getHudMode(), "floating");
+    // Invalid & removed legacy modes are ignored by setHudMode
+    host.setHudMode("floating");
+    host.setHudMode("sidebar");
+    assert.equal(host.getHudMode(), "thread-details");
     assert.deepEqual(modes, []);
 
-    // Switch to sidebar mode
-    host.setHudMode("sidebar");
-    assert.equal(host.getHudMode(), "sidebar");
-    assert.deepEqual(modes, ["sidebar"]);
+    // Switch to model-inline mode
+    host.setHudMode("model-inline");
+    assert.equal(host.getHudMode(), "model-inline");
+    assert.deepEqual(modes, ["model-inline"]);
     assert.ok(hudReasons.includes("mode"));
-
-    // Switch to thread-details mode
-    host.setHudMode("thread-details");
-    assert.equal(host.getHudMode(), "thread-details");
-    assert.deepEqual(modes, ["sidebar", "thread-details"]);
 
     // Persists across fresh host reload
     const host2 = createPluginHost({ storage, windowObj: null, documentObj: null });
-    assert.equal(host2.getHudMode(), "thread-details");
+    assert.equal(host2.getHudMode(), "model-inline");
+
+    // Legacy stored "floating" or "sidebar" migrates cleanly to "thread-details"
+    storage.setItem("t3code-plugin:hud:mode:v1", "sidebar");
+    const host3 = createPluginHost({ storage, windowObj: null, documentObj: null });
+    assert.equal(host3.getHudMode(), "thread-details");
   });
 
   it("pre-parses relevant inbound frames once and skips parsing irrelevant noise frames", () => {

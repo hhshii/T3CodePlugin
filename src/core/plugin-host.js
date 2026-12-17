@@ -13,7 +13,7 @@
   const ENABLED_STORAGE_KEY = "t3code-plugin:enabled:v1";
   const LOCALE_STORAGE_KEY = "t3code-plugin:locale:v1";
   const HUD_MODE_STORAGE_KEY = "t3code-plugin:hud:mode:v1";
-  const VALID_HUD_MODES = new Set(["floating", "sidebar", "thread-details"]);
+  const VALID_HUD_MODES = new Set(["model-inline", "thread-details"]);
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   function isPlainObject(value) {
@@ -227,7 +227,7 @@
     let localePreference = "auto";
     let detectedLocale = "en";
     let currentLocale = "en";
-    let hudMode = "floating";
+    let hudMode = "thread-details";
 
     function loadPreferences() {
       if (!storage) return;
@@ -252,8 +252,13 @@
       }
       try {
         const savedMode = storage.getItem(HUD_MODE_STORAGE_KEY);
-        if (typeof savedMode === "string" && VALID_HUD_MODES.has(savedMode.trim())) {
-          hudMode = savedMode.trim();
+        if (typeof savedMode === "string") {
+          const trimmed = savedMode.trim();
+          if (VALID_HUD_MODES.has(trimmed)) {
+            hudMode = trimmed;
+          } else if (trimmed === "floating" || trimmed === "sidebar") {
+            hudMode = "thread-details";
+          }
         }
       } catch {
         // Ignore storage error

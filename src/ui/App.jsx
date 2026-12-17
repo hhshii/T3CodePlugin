@@ -1,0 +1,273 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { MESSAGES } from "./i18n.js";
+import { ThreadDetailsCard } from "./ThreadDetailsCard.jsx";
+import { ModelInlineBadge } from "./ModelInlineBadge.jsx";
+import { SettingsPopover } from "./SettingsPopover.jsx";
+
+function findVisibleElement(selector) {
+  const nodes = document.querySelectorAll(selector);
+  if (nodes.length === 0) return null;
+  for (const el of nodes) {
+    if (el.offsetWidth > 0 && el.offsetHeight > 0) return el;
+  }
+  return nodes[0];
+}
+
+function findThreadDetailsContentContainer() {
+  const card = findVisibleElement("[data-thread-details-card]");
+  if (!card) return null;
+
+  const viewport =
+    card.querySelector('[data-slot="scroll-area-viewport"]') ||
+    card.querySelector("[data-base-ui-scroll-area-viewport]") ||
+    card.querySelector('[data-scroll-area-viewport]');
+
+  if (viewport && viewport.firstElementChild) {
+    return viewport.firstElementChild;
+  }
+
+  // Fallback: descend to the deepest single-child wrapper inside the card
+  let candidate = card;
+  for (let depth = 0; depth < 3; depth++) {
+    if (
+      candidate.children.length === 1 &&
+      candidate.firstElementChild instanceof HTMLElement &&
+      !candidate.firstElementChild.hasAttribute("data-t3p-mount")
+    ) {
+      candidate = candidate.firstElementChild;
+    } else {
+      break;
+    }
+  }
+  return candidate;
+}
+
+function findModelPickerElement() {
+  return (
+    findVisibleElement("[data-chat-provider-model-picker]") ||
+    findVisibleElement('[data-chat-provider-unavailable="true"]')
+  );
+}
+
+export function App({ host, engine, store }) {
+  const [tick, setTick] = useState(0);
+  const [hudMode, setHudMode] = useState(() => host.getHudMode());
+  const [locale, setLocale] = useState(() => host.getLocale());
+  const [localePref, setLocalePref] = useState(() => host.getLocalePreference());
+  const [detectedLocale, setDetectedLocale] = useState(() => host.getDetectedLocale());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const [detailsMount, setDetailsMount] = useState(null);
+  const [inlineMount, setInlineMount] = useState(null);
+  const detailsMountRef = useRef(null);
+  const inlineMountRef = useRef(null);
+
+  const t = useMemo(() => host.createTranslator(MESSAGES), [host, locale]);
+
+  // Subscribe to store, locale, and HUD mode updates
+  useEffect(() => {
+    const bump = () => setTick((v) => v + 1);
+    const unsubStore = store.subscribe(bump);
+    const unsubMode = host.onHudModeChange((nextMode) => {
+      setHudMode(nextMode);
+      setSettingsOpen(false);
+    });
+    const unsubLocale = host.onLocaleChange((nextLocale, meta) => {
+      setLocale(nextLocale);
+      if (meta) {
+        setLocalePref(meta.preference);
+        setDetectedLocale(meta.detected);
+      } else {
+        setLocalePref(host.getLocalePreference());
+        setDetectedLocale(host.getDetectedLocale());
+      }
+    });
+    return () => {
+      unsubStore();
+      unsubMode();
+      unsubLocale();
+    };
+  }, [host, store]);
+
+  const summary = store.getThreadSummary();
+  const turn = summary.currentTurn;
+  const isRunning = Boolean(turn && turn.isRunning);
+  const leaderboard = store.getModelLeaderboard();
+
+  // Live 180ms tick while generating so elapsed time, TTFT, and curve stay silky
+  useEffect(() => {
+    if (!isRunning) return;
+    const timer = setInterval(() => setTick((v) => v + 1), 180);
+    return () => clearInterval(timer);
+  }, [isRunning]);
+
+  // Option+T (Alt+T) opens Settings from anywhere (critical when model-inline is idle/hidden)
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyT") {
+        e.preventDefault();
+        setSettingsOpen((prev) => !prev);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Manage portal mount target in T3 Code's DOM depending on active mode
+  useEffect(() => {
+    let rafId = null;
+
+    const cleanupDetailsMount = () => {
+      if (detailsMountRef.current) {
+        detailsMountRef.current.remove();
+        detailsMountRef.current = null;
+        setDetailsMount(null);
+      }
+    };
+
+    const cleanupInlineMount = () => {
+      if (inlineMountRef.current) {
+        inlineMountRef.current.remove();
+        inlineMountRef.current = null;
+        setInlineMount(null);
+      }
+    };
+
+    const syncMount = () => {
+      if (hudMode === "thread-details") {
+        cleanupInlineMount();
+        const container = findThreadDetailsContentContainer();
+        if (!container) {
+          if (detailsMountRef.current && !detailsMountRef.current.isConnected) {
+            detailsMountRef.current = null;
+            setDetailsMount(null);
+          }
+          return;
+        }
+        if (detailsMountRef.current && detailsMountRef.current.parentElement === container) {
+          return;
+        }
+        cleanupDetailsMount();
+        const hostEl = document.createElement("div");
+        hostEl.setAttribute("data-t3p-mount", "thread-details");
+        hostEl.className = "t3p-details-host";
+        container.appendChild(hostEl);
+        detailsMountRef.current = hostEl;
+        setDetailsMount(hostEl);
+      } else {
+        cleanupDetailsMount();
+        const picker = findModelPickerElement();
+        if (!picker || !picker.parentElement) {
+          if (inlineMountRef.current && !inlineMountRef.current.isConnected) {
+            inlineMountRef.current = null;
+            setInlineMount(null);
+          }
+          return;
+        }
+        if (
+          inlineMountRef.current &&
+          inlineMountRef.current.parentElement === picker.parentElement &&
+          inlineMountRef.current.previousElementSibling === picker
+        ) {
+          return;
+        }
+        cleanupInlineMount();
+        const hostEl = document.createElement("span");
+        hostEl.setAttribute("data-t3p-mount", "model-inline");
+        hostEl.className = "t3p-inline-host";
+        picker.insertAdjacentElement("afterend", hostEl);
+        inlineMountRef.current = hostEl;
+        setInlineMount(hostEl);
+      }
+    };
+
+    syncMount();
+
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        syncMount();
+      });
+    };
+
+    const observer =
+      typeof MutationObserver === "function" && document.body
+        ? new MutationObserver(scheduleSync)
+        : null;
+    if (observer) {
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (observer) observer.disconnect();
+      cleanupDetailsMount();
+      cleanupInlineMount();
+    };
+  }, [hudMode]);
+
+  // Hide inline mount completely (0px width + 0px flex gap) when idle in model-inline mode
+  const inlineHasContent =
+    hudMode === "model-inline" &&
+    (Boolean(turn && turn.isRunning && (turn.displayTps > 0 || turn.ttftPending)) || settingsOpen);
+
+  useEffect(() => {
+    if (!inlineMountRef.current) return;
+    inlineMountRef.current.style.display = inlineHasContent ? "inline-flex" : "none";
+  }, [inlineHasContent, inlineMount]);
+
+  const sharedSettingsProps = {
+    hudMode,
+    onSelectHudMode: (next) => host.setHudMode(next),
+    localePref,
+    detectedLocale,
+    onSelectLocale: (pref) => host.setLocalePreference(pref),
+    leaderboard,
+    onClearHistory: () => store.clearHistory(),
+    settingsOpen,
+    onSettingsOpenChange: setSettingsOpen,
+    t,
+    engine,
+  };
+
+  // Fallback anchor when user presses Option+T while neither target is mounted on screen
+  const hasActiveAnchor =
+    (hudMode === "thread-details" && Boolean(detailsMount)) ||
+    (hudMode === "model-inline" && Boolean(inlineMount));
+
+  return (
+    <>
+      {hudMode === "thread-details" &&
+        detailsMount &&
+        createPortal(<ThreadDetailsCard turn={turn} {...sharedSettingsProps} />, detailsMount)}
+
+      {hudMode === "model-inline" &&
+        inlineMount &&
+        createPortal(<ModelInlineBadge turn={turn} {...sharedSettingsProps} />, inlineMount)}
+
+      {!hasActiveAnchor && settingsOpen && (
+        <div className="t3p-fallback-anchor">
+          <SettingsPopover
+            open={settingsOpen}
+            onOpenChange={setSettingsOpen}
+            side="top"
+            align="end"
+            hudMode={hudMode}
+            onSelectHudMode={(next) => host.setHudMode(next)}
+            localePref={localePref}
+            detectedLocale={detectedLocale}
+            onSelectLocale={(pref) => host.setLocalePreference(pref)}
+            leaderboard={leaderboard}
+            onClearHistory={() => store.clearHistory()}
+            t={t}
+            formatTps={engine.formatTps}
+            formatTtft={engine.formatTtft}
+            trigger={<span className="t3p-fallback-trigger" />}
+          />
+        </div>
+      )}
+    </>
+  );
+}

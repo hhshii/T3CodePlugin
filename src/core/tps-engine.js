@@ -44,6 +44,8 @@
   const ROLLING_WINDOW_MS = 3000;
   const SPARK_BUCKET_MS = 350;
   const SPARK_MAX_BINS = 12;
+  const SERIES_BASE_BUCKET_MS = 450;
+  const SERIES_MAX_BINS = 80;
 
   function parseTimestampMs(value) {
     if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -216,6 +218,186 @@
     if (!Number.isFinite(tps) || tps <= 0) return "--";
     if (tps >= 1000) return `${Math.round(tps)}`;
     return tps.toFixed(1);
+  }
+
+  function mergeIntervals(intervals, clipStart, clipEnd) {
+    if (!Array.isArray(intervals) || intervals.length === 0) return [];
+    if (!Number.isFinite(clipStart) || !Number.isFinite(clipEnd) || clipEnd <= clipStart) {
+      return [];
+    }
+    const clipped = [];
+    for (const interval of intervals) {
+      const s = Math.max(clipStart, interval.startMs);
+      const e = Math.min(clipEnd, interval.endMs);
+      if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
+        clipped.push([s, e]);
+      }
+    }
+    if (clipped.length === 0) return [];
+    clipped.sort((a, b) => a[0] - b[0]);
+    const merged = [clipped[0]];
+    for (let i = 1; i < clipped.length; i++) {
+      const prev = merged[merged.length - 1];
+      const [s, e] = clipped[i];
+      if (s <= prev[1]) {
+        if (e > prev[1]) prev[1] = e;
+      } else {
+        merged.push([s, e]);
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * Builds a time-series TPS curve for interactive charting.
+   * Each point: { elapsedSec, tps, cumulativeTokens, phase: "gen" | "tool" }
+   */
+  function buildTpsSeries({
+    turn,
+    startMs,
+    endMs,
+    firstTokenAtMs,
+    toolIntervals,
+    outputTokens,
+    genTps,
+    isRunning,
+  }) {
+    const wallMs = Math.max(0, endMs - startMs);
+    if (wallMs < 150) return [];
+
+    const mergedTools = mergeIntervals(toolIntervals, startMs, endMs);
+    const inToolAt = (atMs) => {
+      for (let i = 0; i < mergedTools.length; i++) {
+        if (atMs >= mergedTools[i][0] && atMs <= mergedTools[i][1]) return true;
+      }
+      return false;
+    };
+
+    const rawBins = Array.isArray(turn.seriesBins) ? turn.seriesBins : [];
+    const bucketMs = turn.seriesBucketMs || SERIES_BASE_BUCKET_MS;
+
+    if (rawBins.length > 0) {
+      // Scale live estimated bin tokens to match authoritative exact output when available
+      const estTotal = turn.estimatedTokens > 0 ? turn.estimatedTokens : 0;
+      const scale =
+        !isRunning && estTotal > 0 && outputTokens > 0 && turn.turnTokenUsage?.outputTokens > 0
+          ? outputTokens / estTotal
+          : 1;
+
+      const points = [];
+      const firstAt = Math.max(startMs, firstTokenAtMs ?? rawBins[0].atMs);
+      if (firstAt - startMs >= 200) {
+        points.push({
+          elapsedSec: 0,
+          tps: 0,
+          cumulativeTokens: 0,
+          phase: "gen",
+        });
+      }
+
+      const rawRates = rawBins.map((bin, idx) => {
+        const prevAt = idx > 0 ? rawBins[idx - 1].atMs : Math.max(startMs, bin.atMs - bucketMs);
+        const spanMs = Math.max(bucketMs * 0.6, Math.min(bucketMs * 2.2, bin.atMs - prevAt || bucketMs));
+        return (bin.tokens * scale) / (spanMs / 1000);
+      });
+
+      // Gentle 3-point weighted smoothing (0.25, 0.5, 0.25) to preserve shape while avoiding jitter
+      for (let i = 0; i < rawBins.length; i++) {
+        const bin = rawBins[i];
+        const prevRate = i > 0 ? rawRates[i - 1] : rawRates[i];
+        const nextRate = i < rawBins.length - 1 ? rawRates[i + 1] : rawRates[i];
+        const smoothed = prevRate * 0.25 + rawRates[i] * 0.5 + nextRate * 0.25;
+        const clampedAt = Math.max(startMs, Math.min(endMs, bin.atMs));
+        points.push({
+          elapsedSec: Number(((clampedAt - startMs) / 1000).toFixed(2)),
+          tps: Number(smoothed.toFixed(1)),
+          cumulativeTokens: Math.round(bin.cumulativeTokens * scale),
+          phase: inToolAt(clampedAt) ? "tool" : "gen",
+        });
+
+        // Inject tool dip points if a tool interval falls cleanly between consecutive bins
+        if (i < rawBins.length - 1) {
+          const nextAt = rawBins[i + 1].atMs;
+          for (let j = 0; j < mergedTools.length; j++) {
+            const [ts, te] = mergedTools[j];
+            if (ts > clampedAt && te < nextAt && te - ts >= 300) {
+              const mid = (ts + te) / 2;
+              points.push({
+                elapsedSec: Number(((mid - startMs) / 1000).toFixed(2)),
+                tps: 0,
+                cumulativeTokens: Math.round(bin.cumulativeTokens * scale),
+                phase: "tool",
+              });
+            }
+          }
+        }
+      }
+
+      // If currently waiting on an active tool at tail, append live 0-tps tool point
+      const lastBinAt = rawBins[rawBins.length - 1].atMs;
+      if (isRunning && inToolAt(endMs) && endMs - lastBinAt >= 250) {
+        points.push({
+          elapsedSec: Number(((endMs - startMs) / 1000).toFixed(2)),
+          tps: 0,
+          cumulativeTokens: Math.round(outputTokens),
+          phase: "tool",
+        });
+      }
+
+      // Ensure at least 2 points so SVG draws a smooth line cleanly
+      if (points.length === 1) {
+        const only = points[0];
+        points.unshift({
+          elapsedSec: 0,
+          tps: only.elapsedSec > 0.25 ? 0 : only.tps,
+          cumulativeTokens: 0,
+          phase: "gen",
+        });
+      }
+
+      return points;
+    }
+
+    // Historical / snapshot fallback: synthesize a clean curve from genTps, TTFT, and tool intervals
+    if (outputTokens <= 0 || genTps <= 0) return [];
+
+    const pts = [];
+    const ttftEnd = firstTokenAtMs !== null ? Math.max(startMs, Math.min(endMs, firstTokenAtMs)) : startMs;
+    const rate = Number(genTps.toFixed(1));
+    const genSpanMs = Math.max(1, wallMs - sumMergedIntervals(toolIntervals, startMs, endMs));
+
+    const addPoint = (atMs, tpsVal, phase) => {
+      const clamped = Math.max(startMs, Math.min(endMs, atMs));
+      const elapsedSec = Number(((clamped - startMs) / 1000).toFixed(2));
+      const genSoFar = Math.max(0, clamped - startMs - sumMergedIntervals(toolIntervals, startMs, clamped));
+      const cumulativeTokens = Math.min(
+        Math.round(outputTokens),
+        Math.round((genSoFar / genSpanMs) * outputTokens)
+      );
+      if (pts.length > 0 && Math.abs(pts[pts.length - 1].elapsedSec - elapsedSec) < 0.02) {
+        pts[pts.length - 1] = { elapsedSec, tps: tpsVal, cumulativeTokens, phase };
+      } else {
+        pts.push({ elapsedSec, tps: tpsVal, cumulativeTokens, phase });
+      }
+    };
+
+    if (ttftEnd - startMs >= 200) {
+      addPoint(startMs, 0, "gen");
+      addPoint(ttftEnd, rate, "gen");
+    } else {
+      addPoint(startMs, rate, "gen");
+    }
+
+    for (const [ts, te] of mergedTools) {
+      if (te - ts < 250) continue;
+      if (ts > ttftEnd) addPoint(ts, rate, "gen");
+      addPoint(ts + Math.min(100, (te - ts) * 0.2), 0, "tool");
+      addPoint(te - Math.min(100, (te - ts) * 0.2), 0, "tool");
+      if (te < endMs) addPoint(te, rate, "gen");
+    }
+
+    addPoint(endMs, inToolAt(endMs) ? 0 : rate, inToolAt(endMs) ? "tool" : "gen");
+    return pts;
   }
 
   /**
@@ -406,6 +588,17 @@
       }
     }
 
+    const tpsSeries = buildTpsSeries({
+      turn,
+      startMs,
+      endMs,
+      firstTokenAtMs,
+      toolIntervals,
+      outputTokens,
+      genTps,
+      isRunning,
+    });
+
     return {
       turnId: turn.id,
       threadId: turn.threadId,
@@ -434,6 +627,7 @@
       rollingTps,
       displayTps,
       sparkBars,
+      tpsSeries,
       startedAtMs: startMs,
       firstTokenAtMs,
       completedAtMs: isRunning ? null : endMs,
@@ -595,6 +789,8 @@
           samples: [],
           samplesHead: 0,
           sparkBins: [],
+          seriesBins: [],
+          seriesBucketMs: SERIES_BASE_BUCKET_MS,
           firstTokenAtMs: null,
           firstSeenAtMs: nowMs,
           lastUpdatedAtMs: nowMs,
@@ -832,6 +1028,46 @@
         bins.push({ bucketId, tokens: est });
         if (bins.length > SPARK_MAX_BINS) {
           bins.splice(0, bins.length - SPARK_MAX_BINS);
+        }
+      }
+      // Maintain bounded time-series curve bins (auto-merges 2x if turn runs long)
+      const sBucketMs = turn.seriesBucketMs || SERIES_BASE_BUCKET_MS;
+      const sBucketId = Math.floor(atMs / sBucketMs);
+      const sBins = turn.seriesBins;
+      if (sBins.length > 0 && sBins[sBins.length - 1].bucketId === sBucketId) {
+        const last = sBins[sBins.length - 1];
+        last.tokens += est;
+        last.atMs = atMs;
+        last.cumulativeTokens = turn.estimatedTokens;
+      } else {
+        sBins.push({
+          bucketId: sBucketId,
+          atMs,
+          tokens: est,
+          cumulativeTokens: turn.estimatedTokens,
+        });
+        if (sBins.length > SERIES_MAX_BINS) {
+          const nextBucketMs = sBucketMs * 2;
+          const merged = [];
+          for (let i = 0; i < sBins.length; i++) {
+            const b = sBins[i];
+            const nextId = Math.floor(b.atMs / nextBucketMs);
+            if (merged.length > 0 && merged[merged.length - 1].bucketId === nextId) {
+              const prev = merged[merged.length - 1];
+              prev.tokens += b.tokens;
+              prev.atMs = b.atMs;
+              prev.cumulativeTokens = b.cumulativeTokens;
+            } else {
+              merged.push({
+                bucketId: nextId,
+                atMs: b.atMs,
+                tokens: b.tokens,
+                cumulativeTokens: b.cumulativeTokens,
+              });
+            }
+          }
+          turn.seriesBins = merged;
+          turn.seriesBucketMs = nextBucketMs;
         }
       }
       // Amortized O(1) prune of samples older than 2x rolling window

@@ -1,21 +1,17 @@
 #!/usr/bin/env node
 /**
  * Repeatable performance benchmark for T3CodePlugin (RPC ingestion,
- * snapshot batching, streaming text-delta throughput, and summary/analysis reads).
+ * snapshot batching, streaming text-delta throughput, and time-series summary reads).
  *
  * Usage:
  *   npm run bench
  */
 
 import "../src/core/plugin-host.js";
-import "../src/plugins/monitor/tps-engine.js";
-import "../src/plugins/monitor/tool-profiler-engine.js";
-import "../src/plugins/monitor/monitor-plugin.js";
+import "../src/core/tps-engine.js";
 
 const { createPluginHost } = globalThis.T3CodePluginHostFactory;
-const { createMonitorPluginDefinition } = globalThis.T3MonitorPluginFactory;
 const TpsEngine = globalThis.T3TpsEngine;
-const ToolEngine = globalThis.T3ToolProfilerEngine;
 
 function buildWorkload() {
   const baseMs = Date.parse("2026-12-16T10:00:00.000Z");
@@ -46,9 +42,6 @@ function buildWorkload() {
         providerTurnId: `turn-${t}`,
         ordinal: i + 1,
         type: i % 3 === 0 ? "command_execution" : i % 3 === 1 ? "file_change" : "dynamic_tool",
-        toolName: i % 3 === 2 ? "mcp__github__search" : undefined,
-        fileName: i % 3 === 1 ? "/repo/src/core/file.js" : undefined,
-        input: i % 3 === 0 ? "npm test" : { query: "foo" },
         status: "completed",
         startedAt: new Date(iStart).toISOString(),
         completedAt: new Date(iEnd).toISOString(),
@@ -116,53 +109,66 @@ function runTrial(workload) {
   };
 
   const host = createPluginHost({ storage, windowObj: null, documentObj: null });
-  host.registerPlugin(createMonitorPluginDefinition(TpsEngine, ToolEngine));
-  const monitor = globalThis.__T3_MONITOR__;
+  const store = new TpsEngine.TpsStore({ storage });
+  host.registerPlugin({
+    id: "bench-tps",
+    name: "Bench TPS",
+    setup(ctx) {
+      ctx.onRpcOutbound((raw, parsed) => {
+        if (parsed !== null) store.handleOutboundMessage(raw, parsed);
+        else store.handleOutboundMessage(raw);
+      });
+      ctx.onRpcInbound((raw, parsed) => {
+        if (parsed !== null) store.handleInboundMessage(raw, parsed);
+        else store.handleInboundMessage(raw);
+      });
+    },
+  });
 
   const t0 = performance.now();
   host.emitOutbound(workload.subFrame);
   host.emitInbound(workload.snapFrame);
-  const tSnap = performance.now();
+  const tSnap = performance.now() - t0;
 
-  for (let i = 0; i < workload.deltaFrames.length; i++) {
-    host.emitInbound(workload.deltaFrames[i]);
-    if (i % 2 === 0) host.emitInbound(workload.noiseFrame);
-    monitor.tpsStore.getThreadSummary();
-    monitor.tpsStore.getThreadSummary();
-    monitor.toolStore.getThreadAnalysis();
-    monitor.toolStore.getThreadAnalysis();
+  const t1 = performance.now();
+  for (let i = 0; i < 1000; i++) host.emitInbound(workload.noiseFrame);
+  const tNoise = performance.now() - t1;
+
+  const t2 = performance.now();
+  for (const frame of workload.deltaFrames) host.emitInbound(frame);
+  const tDeltas = performance.now() - t2;
+
+  const t3 = performance.now();
+  for (let i = 0; i < 100; i++) {
+    store.getThreadSummary();
+    store.getModelLeaderboard();
   }
-  const tEnd = performance.now();
-  host.setEnabled("monitor", false);
+  const tReads = performance.now() - t3;
 
-  return {
-    snapshotMs: tSnap - t0,
-    streamAndReadMs: tEnd - tSnap,
-    totalMs: tEnd - t0,
-    storageWrites,
-  };
+  return { tSnap, tNoise, tDeltas, tReads, storageWrites };
 }
 
 const workload = buildWorkload();
-// Warmup V8 JIT
-runTrial(workload);
-runTrial(workload);
-
-const trials = [];
-for (let i = 0; i < 5; i++) {
-  trials.push(runTrial(workload));
+runTrial(workload); // warm up JIT
+const trials = 5;
+const acc = { tSnap: 0, tNoise: 0, tDeltas: 0, tReads: 0, storageWrites: 0 };
+for (let i = 0; i < trials; i++) {
+  const r = runTrial(workload);
+  acc.tSnap += r.tSnap;
+  acc.tNoise += r.tNoise;
+  acc.tDeltas += r.tDeltas;
+  acc.tReads += r.tReads;
+  acc.storageWrites = r.storageWrites;
 }
-trials.sort((a, b) => a.totalMs - b.totalMs);
-const median = trials[Math.floor(trials.length / 2)];
 
 console.log(
   JSON.stringify(
     {
-      workload: "40 turns, 600 items snapshot + 300 text-deltas + 150 noise frames + 1200 reads",
-      medianSnapshotMs: Number(median.snapshotMs.toFixed(2)),
-      medianStreamAndReadMs: Number(median.streamAndReadMs.toFixed(2)),
-      medianTotalMs: Number(median.totalMs.toFixed(2)),
-      storageWrites: median.storageWrites,
+      snapshot40Turns600ItemsMs: Number((acc.tSnap / trials).toFixed(2)),
+      noise1000FramesMs: Number((acc.tNoise / trials).toFixed(2)),
+      streaming300DeltasMs: Number((acc.tDeltas / trials).toFixed(2)),
+      reads100xMs: Number((acc.tReads / trials).toFixed(2)),
+      snapshotStorageWrites: acc.storageWrites,
     },
     null,
     2

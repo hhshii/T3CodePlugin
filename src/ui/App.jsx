@@ -5,26 +5,36 @@ import { ThreadDetailsCard } from "./ThreadDetailsCard.jsx";
 import { ModelInlineBadge } from "./ModelInlineBadge.jsx";
 import { SettingsPopover } from "./SettingsPopover.jsx";
 
-function findVisibleElement(selector) {
-  const nodes = document.querySelectorAll(selector);
-  if (nodes.length === 0) return null;
-  for (const el of nodes) {
-    if (el.offsetWidth > 0 && el.offsetHeight > 0) return el;
+function isElementVisible(el) {
+  if (!el || !el.isConnected) return false;
+  if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
+  if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("hidden")) return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+    return false;
   }
-  return nodes[0];
+  return true;
 }
 
-function findThreadDetailsContentContainer() {
+function findVisibleElement(selector) {
+  const nodes = document.querySelectorAll(selector);
+  for (const el of nodes) {
+    if (isElementVisible(el)) return el;
+  }
+  return null;
+}
+
+function findThreadDetailsTarget() {
   const card = findVisibleElement("[data-thread-details-card]");
   if (!card) return null;
 
   const viewport =
     card.querySelector('[data-slot="scroll-area-viewport"]') ||
     card.querySelector("[data-base-ui-scroll-area-viewport]") ||
-    card.querySelector('[data-scroll-area-viewport]');
+    card.querySelector("[data-scroll-area-viewport]");
 
   if (viewport && viewport.firstElementChild) {
-    return viewport.firstElementChild;
+    return { card, container: viewport.firstElementChild };
   }
 
   // Fallback: descend to the deepest single-child wrapper inside the card
@@ -40,7 +50,7 @@ function findThreadDetailsContentContainer() {
       break;
     }
   }
-  return candidate;
+  return { card, container: candidate };
 }
 
 function findModelPickerElement() {
@@ -117,8 +127,19 @@ export function App({ host, engine, store }) {
   // Manage portal mount target in T3 Code's DOM depending on active mode
   useEffect(() => {
     let rafId = null;
+    let observedCard = null;
+    let cardResizeObserver = null;
+
+    const disconnectCardObserver = () => {
+      if (cardResizeObserver) {
+        cardResizeObserver.disconnect();
+        cardResizeObserver = null;
+      }
+      observedCard = null;
+    };
 
     const cleanupDetailsMount = () => {
+      disconnectCardObserver();
       if (detailsMountRef.current) {
         detailsMountRef.current.remove();
         detailsMountRef.current = null;
@@ -134,34 +155,52 @@ export function App({ host, engine, store }) {
       }
     };
 
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        syncMount();
+      });
+    };
+
+    const observeDetailsCard = (card) => {
+      if (observedCard === card) return;
+      disconnectCardObserver();
+      if (!card || typeof ResizeObserver !== "function") return;
+      observedCard = card;
+      cardResizeObserver = new ResizeObserver(scheduleSync);
+      cardResizeObserver.observe(card);
+    };
+
     const syncMount = () => {
       if (hudMode === "thread-details") {
         cleanupInlineMount();
-        const container = findThreadDetailsContentContainer();
-        if (!container) {
-          if (detailsMountRef.current && !detailsMountRef.current.isConnected) {
-            detailsMountRef.current = null;
-            setDetailsMount(null);
+        const target = findThreadDetailsTarget();
+        if (!target) {
+          if (detailsMountRef.current) {
+            cleanupDetailsMount();
+            setSettingsOpen(false);
           }
           return;
         }
-        if (detailsMountRef.current && detailsMountRef.current.parentElement === container) {
+        observeDetailsCard(target.card);
+        if (detailsMountRef.current && detailsMountRef.current.parentElement === target.container) {
           return;
         }
         cleanupDetailsMount();
+        observeDetailsCard(target.card);
         const hostEl = document.createElement("div");
         hostEl.setAttribute("data-t3p-mount", "thread-details");
         hostEl.className = "t3p-details-host";
-        container.appendChild(hostEl);
+        target.container.appendChild(hostEl);
         detailsMountRef.current = hostEl;
         setDetailsMount(hostEl);
       } else {
         cleanupDetailsMount();
         const picker = findModelPickerElement();
         if (!picker || !picker.parentElement) {
-          if (inlineMountRef.current && !inlineMountRef.current.isConnected) {
-            inlineMountRef.current = null;
-            setInlineMount(null);
+          if (inlineMountRef.current) {
+            cleanupInlineMount();
           }
           return;
         }
@@ -184,20 +223,17 @@ export function App({ host, engine, store }) {
 
     syncMount();
 
-    const scheduleSync = () => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        syncMount();
-      });
-    };
-
     const observer =
       typeof MutationObserver === "function" && document.body
         ? new MutationObserver(scheduleSync)
         : null;
     if (observer) {
-      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["hidden", "aria-hidden", "data-state", "style", "class"],
+      });
     }
 
     return () => {

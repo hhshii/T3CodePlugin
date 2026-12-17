@@ -672,4 +672,84 @@ describe("TpsStore end-to-end RPC flow", () => {
 
     expect(store.getThreadSummary("thread-reas").currentTurn!.outputTokens).toBe(250);
   });
+
+  it("handles partial snapshots on long turns without bogus 9m TTFT or backwards curve loops", () => {
+    const start = Date.parse("2026-12-16T16:00:00.000Z");
+    const end = start + 546000; // 9m 6s
+    const store = new TpsStore({ now: () => end });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-partial",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-partial" },
+      }),
+    );
+
+    // Partial snapshot only includes items near the end (tool at 8m55s, final message at 9m00s)
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-partial",
+        values: [
+          {
+            kind: "snapshot",
+            snapshotSequence: 99,
+            projection: {
+              thread: { id: "thread-partial", title: "Long Turn" },
+              visibleTurnItems: [
+                {
+                  id: "tool-tail",
+                  threadId: "thread-partial",
+                  providerTurnId: "turn-long",
+                  type: "command_execution",
+                  status: "completed",
+                  startedAt: new Date(start + 535000).toISOString(),
+                  completedAt: new Date(start + 538000).toISOString(),
+                },
+                {
+                  id: "msg-tail",
+                  threadId: "thread-partial",
+                  providerTurnId: "turn-long",
+                  type: "assistant_message",
+                  status: "completed",
+                  startedAt: new Date(start + 540000).toISOString(),
+                  completedAt: new Date(end).toISOString(),
+                },
+              ],
+              providerTurns: [
+                {
+                  id: "turn-long",
+                  threadId: "thread-partial",
+                  ordinal: 1,
+                  status: "completed",
+                  model: "google/gemini-4-neon",
+                  startedAt: new Date(start).toISOString(),
+                  completedAt: new Date(end).toISOString(),
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    usageStatus: "complete",
+                    inputTokens: 50000,
+                    outputTokens: 68200,
+                    hasSubagents: false,
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    const turn = store.getThreadSummary("thread-partial").currentTurn!;
+    // Partial snapshot must not report a misleading 9m TTFT
+    expect(turn.ttftMs).toBeNull();
+    // Curve must start at rate (no fake 9m ramp from 0) and be strictly ascending in time
+    expect(turn.tpsSeries[0].elapsedSec).toBe(0);
+    expect(turn.tpsSeries[0].tps).toBeGreaterThan(100);
+    for (let i = 1; i < turn.tpsSeries.length; i++) {
+      expect(turn.tpsSeries[i].elapsedSec).toBeGreaterThan(turn.tpsSeries[i - 1].elapsedSec);
+    }
+  });
 });

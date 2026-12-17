@@ -533,8 +533,9 @@ function buildTpsSeries({
   if (outputTokens <= 0 || genTps <= 0) return [];
 
   const pts: TpsSeriesPoint[] = [];
-  const ttftEnd =
-    firstTokenAtMs !== null ? Math.max(startMs, Math.min(endMs, firstTokenAtMs)) : startMs;
+  const hasRealisticTtft =
+    firstTokenAtMs !== null && firstTokenAtMs > startMs && firstTokenAtMs - startMs <= 30000;
+  const ttftEnd = hasRealisticTtft ? Math.max(startMs, Math.min(endMs, firstTokenAtMs)) : startMs;
   const rate = Number(genTps.toFixed(1));
   const genSpanMs = Math.max(1, wallMs - sumMergedIntervals(toolIntervals, startMs, endMs));
 
@@ -549,11 +550,7 @@ function buildTpsSeries({
       Math.round(outputTokens),
       Math.round((genSoFar / genSpanMs) * outputTokens),
     );
-    if (pts.length > 0 && Math.abs(pts[pts.length - 1].elapsedSec - elapsedSec) < 0.02) {
-      pts[pts.length - 1] = { elapsedSec, tps: tpsVal, cumulativeTokens, phase };
-    } else {
-      pts.push({ elapsedSec, tps: tpsVal, cumulativeTokens, phase });
-    }
+    pts.push({ elapsedSec, tps: tpsVal, cumulativeTokens, phase });
   };
 
   if (ttftEnd - startMs >= 200) {
@@ -564,15 +561,33 @@ function buildTpsSeries({
   }
 
   for (const [ts, te] of mergedTools) {
-    if (te - ts < 250) continue;
-    if (ts > ttftEnd) addPoint(ts, rate, "gen");
-    addPoint(ts + Math.min(100, (te - ts) * 0.2), 0, "tool");
-    addPoint(te - Math.min(100, (te - ts) * 0.2), 0, "tool");
+    if (te - ts < 250 || te <= ttftEnd) continue;
+    const effStart = Math.max(ts, ttftEnd);
+    if (effStart > ttftEnd) addPoint(effStart, rate, "gen");
+    const dipIn = effStart + Math.min(100, (te - effStart) * 0.2);
+    const dipOut = te - Math.min(100, (te - effStart) * 0.2);
+    addPoint(dipIn, 0, "tool");
+    if (dipOut > dipIn + 20) addPoint(dipOut, 0, "tool");
     if (te < endMs) addPoint(te, rate, "gen");
   }
 
   addPoint(endMs, inToolAt(endMs) ? 0 : rate, inToolAt(endMs) ? "tool" : "gen");
-  return pts;
+
+  // Strictly sort & deduplicate by ascending elapsedSec so snapshot curves can never loop backwards
+  pts.sort((a, b) => a.elapsedSec - b.elapsedSec);
+  const monotonicPts: TpsSeriesPoint[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const pt = pts[i];
+    if (
+      monotonicPts.length > 0 &&
+      pt.elapsedSec - monotonicPts[monotonicPts.length - 1].elapsedSec < 0.02
+    ) {
+      monotonicPts[monotonicPts.length - 1] = pt;
+    } else {
+      monotonicPts.push(pt);
+    }
+  }
+  return monotonicPts;
 }
 
 function computeTurnMetrics(
@@ -597,7 +612,8 @@ function computeTurnMetrics(
 
   const toolIntervals: TimeInterval[] = [];
   let activeToolCount = 0;
-  let firstTokenAtMs = typeof turn.firstTokenAtMs === "number" ? turn.firstTokenAtMs : null;
+  const liveObservedFirstToken = typeof turn.firstTokenAtMs === "number";
+  let firstTokenAtMs = liveObservedFirstToken ? turn.firstTokenAtMs : null;
 
   if (toolItems) {
     for (const item of toolItems) {
@@ -606,10 +622,9 @@ function computeTurnMetrics(
         typeof item.startedAtMs === "number" ? item.startedAtMs : parseTimestampMs(item.startedAt);
 
       if (
-        item.type &&
-        MODEL_OUTPUT_ITEM_TYPES.has(item.type) &&
         itemStart !== null &&
         itemStart >= startMs &&
+        ((item.type && MODEL_OUTPUT_ITEM_TYPES.has(item.type)) || item._isTool) &&
         (firstTokenAtMs === null || itemStart < firstTokenAtMs)
       ) {
         firstTokenAtMs = itemStart;
@@ -637,6 +652,17 @@ function computeTurnMetrics(
   if (firstTokenAtMs !== null) {
     if (firstTokenAtMs < startMs) firstTokenAtMs = startMs;
     if (firstTokenAtMs > endMs) firstTokenAtMs = endMs;
+  }
+
+  // Guard against partial snapshots (visibleTurnItems omitting early items of a long turn)
+  if (!liveObservedFirstToken && !isRunning && firstTokenAtMs !== null) {
+    const derivedTtft = firstTokenAtMs - startMs;
+    const tailMs = Math.max(1, endMs - firstTokenAtMs);
+    const exactOut = turn.turnTokenUsage?.outputTokens ?? turn.tokenUsage?.outputTokens ?? 0;
+    const impliedTailTps = exactOut > 0 ? exactOut / (tailMs / 1000) : 0;
+    if (derivedTtft > 30000 && (impliedTailTps > 800 || derivedTtft > wallMs * 0.5)) {
+      firstTokenAtMs = null;
+    }
   }
 
   const ttftPending = isRunning && firstTokenAtMs === null;

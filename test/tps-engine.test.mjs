@@ -529,4 +529,168 @@ describe("TpsStore end-to-end RPC flow", () => {
       assert.ok(pts[i].elapsedSec > pts[i - 1].elapsedSec);
     }
   });
+
+  it("tracks live TPS immediately from turn-item.updated reasoning text and tool call inputs without double-counting text-delta", () => {
+    const start = Date.parse("2026-12-16T15:00:00.000Z");
+    let clock = start;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-reas",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-reas" },
+      })
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-reas",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-reas",
+                threadId: "thread-reas",
+                ordinal: 1,
+                status: "running",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(start).toISOString(),
+              },
+            },
+          },
+        ],
+      })
+    );
+
+    // 1. Reasoning arrives via turn-item.updated (no text-delta!) at +2s
+    clock = start + 2000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-reas",
+        values: [
+          {
+            kind: "event",
+            sequence: 2,
+            event: {
+              type: "turn-item.updated",
+              payload: {
+                id: "reas-1",
+                threadId: "thread-reas",
+                providerTurnId: "turn-reas",
+                type: "reasoning",
+                status: "running",
+                text: "a".repeat(400), // ~100 tokens
+                startedAt: new Date(start + 1000).toISOString(),
+                updatedAt: new Date(clock).toISOString(),
+              },
+            },
+          },
+        ],
+      })
+    );
+
+    const afterReas = store.getThreadSummary("thread-reas").currentTurn;
+    assert.equal(afterReas.ttftPending, false);
+    assert.equal(afterReas.outputTokens, 100);
+    assert.ok(afterReas.displayTps > 50);
+    assert.ok(afterReas.tpsSeries.length >= 2);
+
+    // 2. Command execution tool call input arrives via turn-item.updated at +3s
+    clock = start + 3000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-reas",
+        values: [
+          {
+            kind: "event",
+            sequence: 3,
+            event: {
+              type: "turn-item.updated",
+              payload: {
+                id: "cmd-1",
+                threadId: "thread-reas",
+                providerTurnId: "turn-reas",
+                type: "command_execution",
+                status: "completed",
+                input: "b".repeat(400), // ~100 tokens of model-generated command
+                output: "c".repeat(4000), // tool output must NOT be counted as model output
+                startedAt: new Date(start + 2500).toISOString(),
+                completedAt: new Date(clock).toISOString(),
+                updatedAt: new Date(clock).toISOString(),
+              },
+            },
+          },
+        ],
+      })
+    );
+
+    const afterCmd = store.getThreadSummary("thread-reas").currentTurn;
+    assert.equal(afterCmd.outputTokens, 200);
+
+    // 3. Streaming text-delta followed by turn-item.updated carrying the same text must NOT double-count
+    clock = start + 4000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-reas",
+        values: [
+          {
+            kind: "event",
+            sequence: 4,
+            event: {
+              type: "turn-item.updated",
+              payload: {
+                id: "msg-item-1",
+                threadId: "thread-reas",
+                providerTurnId: "turn-reas",
+                type: "assistant_message",
+                status: "running",
+                text: "",
+                startedAt: new Date(clock).toISOString(),
+                updatedAt: new Date(clock).toISOString(),
+              },
+            },
+          },
+          {
+            kind: "text-delta",
+            sequence: 5,
+            target: "message",
+            id: "m1",
+            mirrorItemId: "msg-item-1",
+            offset: 0,
+            chunk: "d".repeat(200), // +50 tokens
+            occurredAt: new Date(clock).toISOString(),
+          },
+          {
+            kind: "event",
+            sequence: 6,
+            event: {
+              type: "turn-item.updated",
+              payload: {
+                id: "msg-item-1",
+                threadId: "thread-reas",
+                providerTurnId: "turn-reas",
+                type: "assistant_message",
+                status: "completed",
+                text: "d".repeat(200), // already observed via text-delta
+                startedAt: new Date(clock).toISOString(),
+                completedAt: new Date(clock).toISOString(),
+                updatedAt: new Date(clock).toISOString(),
+              },
+            },
+          },
+        ],
+      })
+    );
+
+    const afterDedup = store.getThreadSummary("thread-reas").currentTurn;
+    assert.equal(afterDedup.outputTokens, 250);
+  });
 });

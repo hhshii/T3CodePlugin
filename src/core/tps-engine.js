@@ -172,6 +172,47 @@
     return total;
   }
 
+  function extractModelText(item) {
+    if (!isPlainObject(item) || !MODEL_OUTPUT_ITEM_TYPES.has(item.type)) return "";
+    if (typeof item.text === "string") return item.text;
+    if (typeof item.markdown === "string") return item.markdown;
+    return "";
+  }
+
+  function extractToolInputText(item) {
+    if (!isPlainObject(item) || MODEL_OUTPUT_ITEM_TYPES.has(item.type)) return "";
+    if (item.type === "command_execution") {
+      return typeof item.input === "string" ? item.input : "";
+    }
+    if (item.type === "file_change") {
+      if (typeof item.newStr === "string" && item.newStr.length > 0) return item.newStr;
+      if (typeof item.diffStr === "string") return item.diffStr;
+      return "";
+    }
+    if (item.type === "file_search") {
+      return typeof item.pattern === "string" ? item.pattern : "";
+    }
+    if (item.type === "web_search") {
+      return typeof item.query === "string" ? item.query : "";
+    }
+    if (
+      item.type === "dynamic_tool" ||
+      item.type === "dynamic_tool_call" ||
+      item.type === "mcp_tool_call"
+    ) {
+      if (typeof item.input === "string") return item.input;
+      if (typeof item.arguments === "string") return item.arguments;
+      if (isPlainObject(item.input)) {
+        try {
+          return JSON.stringify(item.input);
+        } catch {
+          return "";
+        }
+      }
+    }
+    return "";
+  }
+
   function isToolItem(item) {
     if (!isPlainObject(item) || typeof item.type !== "string") return false;
     if (NON_TOOL_ITEM_TYPES.has(item.type)) return false;
@@ -572,7 +613,7 @@
         ? outputTokens / (decodeMs / 1000)
         : 0;
 
-    // Rolling TPS over recent text-delta samples when running
+    // Rolling TPS over recent output samples when running
     let rollingTps = 0;
     const samplesHead = turn.samplesHead || 0;
     if (isRunning && Array.isArray(turn.samples) && turn.samples.length > samplesHead) {
@@ -583,7 +624,8 @@
         const s = turn.samples[i];
         if (s.atMs < cutoff) break;
         windowTokens += s.tokens;
-        if (s.atMs < earliestMs) earliestMs = s.atMs;
+        const sampleStart = s.atMs - (s.durationMs || 0);
+        if (sampleStart < earliestMs) earliestMs = sampleStart;
       }
       const spanMs = Math.max(400, nowMs - earliestMs);
       if (windowTokens > 0) {
@@ -917,17 +959,23 @@
       return existing;
     }
 
-    _upsertItem(threadState, rawItem) {
+    _upsertItem(threadState, rawItem, options = {}) {
       if (!isPlainObject(rawItem)) return;
       const item = isPlainObject(rawItem.item) ? rawItem.item : rawItem;
       if (!item.id) return;
 
       const existing = threadState.items.get(item.id);
       const prevTurnId = existing ? existing.providerTurnId : null;
+      const fromSnapshot = Boolean(options.fromSnapshot);
 
       const startedAt = item.startedAt || (existing ? existing.startedAt : null) || null;
       const completedAt = item.completedAt || (existing ? existing.completedAt : null) || null;
       const updatedAt = item.updatedAt || (existing ? existing.updatedAt : null) || null;
+
+      const modelText = extractModelText(item);
+      const toolInputText = extractToolInputText(item);
+      const prevObservedTextLen = existing ? existing.observedTextLen || 0 : 0;
+      const prevObservedInputLen = existing ? existing.observedInputLen || 0 : 0;
 
       const merged = {
         id: item.id,
@@ -952,6 +1000,8 @@
           existing && existing.updatedAt === updatedAt
             ? existing.updatedAtMs
             : parseTimestampMs(updatedAt),
+        observedTextLen: Math.max(prevObservedTextLen, modelText.length),
+        observedInputLen: Math.max(prevObservedInputLen, toolInputText.length),
         _isTool: false,
       };
       merged._isTool = isToolItem(merged);
@@ -987,6 +1037,37 @@
       if (merged.id && nextTurnId) {
         threadState.messageToTurn.set(merged.id, nextTurnId);
       }
+
+      // Live incremental output estimation from turn-item.updated (reasoning text + tool call arguments)
+      if (!fromSnapshot) {
+        const turn =
+          (nextTurnId && threadState.turns.get(nextTurnId)) ||
+          this._findRunningTurn(threadState);
+        if (turn && (turn.status === "running" || turn.status === "pending")) {
+          const textDelta =
+            modelText.length > prevObservedTextLen ? modelText.slice(prevObservedTextLen) : "";
+          const inputDelta =
+            toolInputText.length > prevObservedInputLen
+              ? toolInputText.slice(prevObservedInputLen)
+              : "";
+          const est = estimateTokensFromText(textDelta) + estimateTokensFromText(inputDelta);
+          if (est > 0) {
+            const atMs = merged.updatedAtMs ?? merged.startedAtMs ?? this.now();
+            const prevRefMs =
+              (existing && existing.updatedAtMs) ||
+              merged.startedAtMs ||
+              turn.lastOutputAtMs ||
+              turn.startedAtMs ||
+              atMs - SERIES_BASE_BUCKET_MS;
+            const spanMs = Math.max(
+              SERIES_BASE_BUCKET_MS,
+              Math.min(4000, Math.max(0, atMs - prevRefMs) || SERIES_BASE_BUCKET_MS)
+            );
+            this._recordOutputTokens(threadState, turn, est, atMs, spanMs);
+          }
+        }
+      }
+
       threadState.version += 1;
     }
 
@@ -1021,29 +1102,15 @@
       return latest;
     }
 
-    _applyTextDelta(threadState, frame) {
-      const chunk = typeof frame.chunk === "string" ? frame.chunk : "";
-      if (!chunk) return;
-      const est = estimateTokensFromText(chunk);
+    _recordOutputTokens(threadState, turn, est, atMs, batchSpanMs = 0) {
       if (est <= 0) return;
-
-      const mappedTurnId =
-        (frame.mirrorItemId && threadState.messageToTurn.get(frame.mirrorItemId)) ||
-        (frame.id && threadState.messageToTurn.get(frame.id)) ||
-        null;
-
-      const turn =
-        (mappedTurnId && threadState.turns.get(mappedTurnId)) ||
-        this._findRunningTurn(threadState);
-
-      if (!turn) return;
-
-      const atMs = parseTimestampMs(frame.occurredAt) ?? this.now();
       if (turn.firstTokenAtMs === null || atMs < turn.firstTokenAtMs) {
         turn.firstTokenAtMs = atMs;
       }
+      turn.lastOutputAtMs = Math.max(turn.lastOutputAtMs || 0, atMs);
       turn.estimatedTokens += est;
-      turn.samples.push({ atMs, tokens: est });
+      turn.samples.push({ atMs, tokens: est, durationMs: batchSpanMs });
+
       // Maintain O(1) 12-bin live pulse sparkline
       const bucketId = Math.floor(atMs / SPARK_BUCKET_MS);
       const bins = turn.sparkBins;
@@ -1055,27 +1122,43 @@
           bins.splice(0, bins.length - SPARK_MAX_BINS);
         }
       }
-      // Maintain rolling FIFO time-series window (monotonic buckets; drops oldest once > SERIES_MAX_BINS)
+
+      // Maintain rolling FIFO time-series window (spread batch updates smoothly across buckets)
       const sBucketMs = turn.seriesBucketMs || SERIES_BASE_BUCKET_MS;
-      const sBucketId = Math.floor(atMs / sBucketMs);
       const sBins = turn.seriesBins;
-      if (sBins.length > 0 && sBucketId <= sBins[sBins.length - 1].bucketId) {
-        const last = sBins[sBins.length - 1];
-        last.tokens += est;
-        last.atMs = Math.max(last.atMs, atMs);
-        last.cumulativeTokens = turn.estimatedTokens;
-      } else {
-        sBins.push({
-          bucketId: sBucketId,
-          atMs,
-          tokens: est,
-          cumulativeTokens: turn.estimatedTokens,
-        });
-        if (sBins.length > SERIES_MAX_BINS) {
-          sBins.splice(0, sBins.length - SERIES_MAX_BINS);
-          turn.seriesTrimmed = true;
+      const sliceCount =
+        batchSpanMs > sBucketMs
+          ? Math.max(1, Math.min(8, Math.round(batchSpanMs / sBucketMs)))
+          : 1;
+      const tokensPerSlice = est / sliceCount;
+      const startCumulative = turn.estimatedTokens - est;
+
+      for (let s = 0; s < sliceCount; s++) {
+        const sliceAt =
+          sliceCount === 1
+            ? atMs
+            : Math.round(atMs - batchSpanMs + ((s + 1) / sliceCount) * batchSpanMs);
+        const sBucketId = Math.floor(sliceAt / sBucketMs);
+        const sliceCum = startCumulative + tokensPerSlice * (s + 1);
+        if (sBins.length > 0 && sBucketId <= sBins[sBins.length - 1].bucketId) {
+          const last = sBins[sBins.length - 1];
+          last.tokens += tokensPerSlice;
+          last.atMs = Math.max(last.atMs, sliceAt);
+          last.cumulativeTokens = Math.max(last.cumulativeTokens, sliceCum);
+        } else {
+          sBins.push({
+            bucketId: sBucketId,
+            atMs: sliceAt,
+            tokens: tokensPerSlice,
+            cumulativeTokens: sliceCum,
+          });
+          if (sBins.length > SERIES_MAX_BINS) {
+            sBins.splice(0, sBins.length - SERIES_MAX_BINS);
+            turn.seriesTrimmed = true;
+          }
         }
       }
+
       // Amortized O(1) prune of samples older than 2x rolling window
       const pruneCutoff = atMs - ROLLING_WINDOW_MS * 2;
       while (turn.samplesHead < turn.samples.length && turn.samples[turn.samplesHead].atMs < pruneCutoff) {
@@ -1092,6 +1175,43 @@
       threadState.version += 1;
     }
 
+    _applyTextDelta(threadState, frame) {
+      const chunk = typeof frame.chunk === "string" ? frame.chunk : "";
+      if (!chunk) return;
+
+      // Sync observedTextLen on the corresponding turn item so subsequent turn-item.updated does not double-count
+      const itemId = frame.mirrorItemId || (frame.target === "turn-item" ? frame.id : null);
+      if (itemId) {
+        const trackedItem = threadState.items.get(itemId);
+        if (trackedItem) {
+          const nextLen =
+            typeof frame.offset === "number"
+              ? frame.offset + chunk.length
+              : (trackedItem.observedTextLen || 0) + chunk.length;
+          if (nextLen > (trackedItem.observedTextLen || 0)) {
+            trackedItem.observedTextLen = nextLen;
+          }
+        }
+      }
+
+      const est = estimateTokensFromText(chunk);
+      if (est <= 0) return;
+
+      const mappedTurnId =
+        (frame.mirrorItemId && threadState.messageToTurn.get(frame.mirrorItemId)) ||
+        (frame.id && threadState.messageToTurn.get(frame.id)) ||
+        null;
+
+      const turn =
+        (mappedTurnId && threadState.turns.get(mappedTurnId)) ||
+        this._findRunningTurn(threadState);
+
+      if (!turn) return;
+
+      const atMs = parseTimestampMs(frame.occurredAt) ?? this.now();
+      this._recordOutputTokens(threadState, turn, est, atMs, 0);
+    }
+
     _ingestProjection(threadId, projection) {
       if (!isPlainObject(projection)) return;
       const resolvedThreadId = projection.thread?.id || threadId;
@@ -1105,12 +1225,12 @@
       // Ingest turnItems before turns so tool wait intervals are ready for completed turns
       if (Array.isArray(projection.turnItems)) {
         for (const item of projection.turnItems) {
-          this._upsertItem(threadState, item);
+          this._upsertItem(threadState, item, { fromSnapshot: true });
         }
       }
       if (Array.isArray(projection.visibleTurnItems)) {
         for (const entry of projection.visibleTurnItems) {
-          this._upsertItem(threadState, entry);
+          this._upsertItem(threadState, entry, { fromSnapshot: true });
         }
       }
       if (Array.isArray(projection.providerTurns)) {

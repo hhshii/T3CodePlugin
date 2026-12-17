@@ -230,35 +230,11 @@
   gap: 4px;
 }
 
-.t3p-chart-row {
-  display: flex;
-  align-items: stretch;
-  gap: 6px;
-}
-
-.t3p-chart-yaxis {
-  position: relative;
-  width: 34px;
-  flex-shrink: 0;
-  font-size: 9.5px;
-  line-height: 1;
-  color: var(--muted-foreground, #71717a);
-  opacity: 0.72;
-  text-align: right;
-}
-
-.t3p-chart-yaxis span {
-  position: absolute;
-  right: 0;
-  transform: translateY(-50%);
-  white-space: nowrap;
-}
-
 .t3p-chart-canvas {
   position: relative;
-  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
-  height: 82px;
+  height: 84px;
   border-radius: 6px;
   background: transparent;
   cursor: crosshair;
@@ -298,14 +274,25 @@
 .t3p-chart-peak-line {
   stroke: var(--muted-foreground, #71717a);
   stroke-width: 1;
-  opacity: 0.14;
+  stroke-dasharray: 3 3;
+  opacity: 0.28;
 }
 
-.t3p-chart-avg-line {
-  stroke: var(--muted-foreground, #71717a);
-  stroke-width: 1;
-  stroke-dasharray: 2.5 3.5;
-  opacity: 0.24;
+.t3p-chart-peak-label {
+  position: absolute;
+  left: 2px;
+  transform: translateY(calc(-100% - 3px));
+  font-size: 9.5px;
+  line-height: 1;
+  color: var(--muted-foreground, #71717a);
+  opacity: 0.78;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.t3p-chart-peak-label.is-faded {
+  opacity: 0;
 }
 
 .t3p-chart-crosshair {
@@ -388,7 +375,6 @@
   line-height: 1.2;
   color: var(--muted-foreground, #71717a);
   opacity: 0.78;
-  padding-left: 40px;
 }
 
 .t3p-chart-empty {

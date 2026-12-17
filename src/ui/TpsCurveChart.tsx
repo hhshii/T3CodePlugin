@@ -13,7 +13,6 @@ interface ChartGeometry {
   coords: ChartCoord[];
   linePath: string;
   areaPath: string;
-  avgY: number | null;
   peakY: number;
   minSec: number;
   maxSec: number;
@@ -109,8 +108,8 @@ export function TpsCurveChart({
   }, []);
 
   const width = plotCanvasWidth;
-  const height = 82;
-  const padTop = 9;
+  const height = 84;
+  const padTop = 14;
   const padBottom = 6;
   const padX = 2;
   const plotW = Math.max(20, width - padX * 2);
@@ -151,13 +150,10 @@ export function TpsCurveChart({
     const last = coords[coords.length - 1];
     const areaPath = `${linePath} L ${last.x.toFixed(2)} ${baselineY.toFixed(2)} L ${first.x.toFixed(2)} ${baselineY.toFixed(2)} Z`;
 
-    const avgY = avgTps > 0 ? padTop + (1 - Math.max(0, Math.min(1, avgTps / yMax))) * plotH : null;
-
     return {
       coords,
       linePath,
       areaPath,
-      avgY,
       peakY,
       minSec,
       maxSec,
@@ -198,92 +194,85 @@ export function TpsCurveChart({
   const tooltipSide = activePctX > 52 ? "left" : "right";
   const gradId = isRunning ? "t3p-grad-live" : "t3p-grad-done";
 
+  const peakLabelObscured = Boolean(active && tooltipSide === "left");
+
   return (
     <div className="t3p-chart-block">
-      <div className="t3p-chart-row">
-        <div className="t3p-chart-yaxis t3p-mono" aria-hidden="true">
-          <span style={{ top: `${(chart.peakY / height) * 100}%` }}>
+      <div
+        ref={wrapRef}
+        className={`t3p-chart-canvas${isRunning ? " is-live" : ""}`}
+        onPointerMove={handlePointerMove}
+        onPointerLeave={handlePointerLeave}
+      >
+        <svg viewBox={`0 0 ${width} ${height}`} className="t3p-chart-svg" aria-hidden="true">
+          <defs>
+            <linearGradient id="t3p-grad-live" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--t3p-live-accent)" stopOpacity="0.26" />
+              <stop offset="100%" stopColor="var(--t3p-live-accent)" stopOpacity="0" />
+            </linearGradient>
+            <linearGradient id="t3p-grad-done" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--t3p-done-accent)" stopOpacity="0.16" />
+              <stop offset="100%" stopColor="var(--t3p-done-accent)" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+
+          <line
+            x1={padX}
+            y1={chart.peakY}
+            x2={width - padX}
+            y2={chart.peakY}
+            className="t3p-chart-peak-line"
+          />
+
+          <path d={chart.areaPath} fill={`url(#${gradId})`} className="t3p-chart-area" />
+          <path d={chart.linePath} className="t3p-chart-line" />
+
+          {active && (
+            <line
+              x1={active.x}
+              y1={padTop - 2}
+              x2={active.x}
+              y2={chart.baselineY}
+              className="t3p-chart-crosshair"
+            />
+          )}
+        </svg>
+
+        {chart.peakTps > 0 && (
+          <span
+            className={`t3p-chart-peak-label t3p-mono${peakLabelObscured ? " is-faded" : ""}`}
+            style={{ top: `${(chart.peakY / height) * 100}%` }}
+            aria-hidden="true"
+          >
             {formatTps(chart.peakTps)}
           </span>
-          <span style={{ top: `${(chart.baselineY / height) * 100}%` }}>0</span>
-        </div>
+        )}
 
-        <div
-          ref={wrapRef}
-          className={`t3p-chart-canvas${isRunning ? " is-live" : ""}`}
-          onPointerMove={handlePointerMove}
-          onPointerLeave={handlePointerLeave}
-        >
-          <svg viewBox={`0 0 ${width} ${height}`} className="t3p-chart-svg" aria-hidden="true">
-            <defs>
-              <linearGradient id="t3p-grad-live" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--t3p-live-accent)" stopOpacity="0.26" />
-                <stop offset="100%" stopColor="var(--t3p-live-accent)" stopOpacity="0" />
-              </linearGradient>
-              <linearGradient id="t3p-grad-done" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--t3p-done-accent)" stopOpacity="0.16" />
-                <stop offset="100%" stopColor="var(--t3p-done-accent)" stopOpacity="0" />
-              </linearGradient>
-            </defs>
+        {active && (
+          <span
+            className={`t3p-chart-dot${active.point.phase === "tool" ? " is-tool" : ""}`}
+            style={{
+              left: `${(active.x / width) * 100}%`,
+              top: `${(active.y / height) * 100}%`,
+            }}
+          />
+        )}
 
-            <line
-              x1={padX}
-              y1={chart.peakY}
-              x2={width - padX}
-              y2={chart.peakY}
-              className="t3p-chart-peak-line"
-            />
-
-            {chart.avgY !== null && Math.abs(chart.avgY - chart.peakY) > 10 && (
-              <line
-                x1={padX}
-                y1={chart.avgY}
-                x2={width - padX}
-                y2={chart.avgY}
-                className="t3p-chart-avg-line"
-              />
-            )}
-
-            <path d={chart.areaPath} fill={`url(#${gradId})`} className="t3p-chart-area" />
-            <path d={chart.linePath} className="t3p-chart-line" />
-
-            {active && (
-              <line
-                x1={active.x}
-                y1={padTop - 2}
-                x2={active.x}
-                y2={chart.baselineY}
-                className="t3p-chart-crosshair"
-              />
-            )}
-          </svg>
-
-          {active && (
-            <span
-              className={`t3p-chart-dot${active.point.phase === "tool" ? " is-tool" : ""}`}
-              style={{
-                left: `${(active.x / width) * 100}%`,
-                top: `${(active.y / height) * 100}%`,
-              }}
-            />
-          )}
-
-          {active && (
-            <div className={`t3p-chart-tooltip is-dock-${tooltipSide}`} role="status">
-              <span className="t3p-chart-tooltip-tps t3p-mono">
-                {active.point.phase === "tool" && active.point.tps <= 0.1
-                  ? t("toolWait")
-                  : `${formatTps(active.point.tps)} tok/s`}
-              </span>
-              <span className="t3p-chart-tooltip-meta t3p-mono">
-                {formatSec(active.point.elapsedSec)}
-                {active.point.cumulativeTokens > 0
-                  ? ` · ${formatTokens(active.point.cumulativeTokens)} tok`
-                  : ""}
-              </span>
-            </div>
-          )}
-        </div>
+        {active && (
+          <div className={`t3p-chart-tooltip is-dock-${tooltipSide}`} role="status">
+            <span className="t3p-chart-tooltip-tps t3p-mono">
+              {active.point.phase === "tool" && active.point.tps <= 0.1
+                ? t("toolWait")
+                : `${formatTps(active.point.tps)} tok/s`}
+            </span>
+            <span className="t3p-chart-tooltip-meta t3p-mono">
+              {formatSec(active.point.elapsedSec)}
+              {active.point.cumulativeTokens > 0
+                ? ` · ${formatTokens(active.point.cumulativeTokens)} tok`
+                : ""}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="t3p-chart-axis t3p-mono">

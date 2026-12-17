@@ -56,33 +56,36 @@ export function SettingsPopover({
           onOpenAutoFocus={(e) => e.preventDefault()}
         >
           <div className="t3p-popover-header">
-            <div className="t3p-popover-title-row">
-              <Settings2 className="t3p-icon-sm" />
-              <span className="t3p-popover-title">{t("settings")}</span>
+            <div className="t3p-popover-header-top">
+              <div className="t3p-popover-title-row">
+                <Settings2 className="t3p-icon-sm" />
+                <span className="t3p-popover-title">{t("settings")}</span>
+              </div>
+              <button
+                type="button"
+                className="t3p-save-btn"
+                disabled={!hasChanges}
+                onClick={handleSave}
+              >
+                {t("save")}
+              </button>
             </div>
             <span className="t3p-popover-sub">{t("settingsDesc")}</span>
           </div>
 
-          <div className="t3p-popover-section">
-            <div className="t3p-row-between">
-              <label className="t3p-field-label" htmlFor="t3p-mode-select">
-                {t("displayMode")}
-              </label>
-              <select
-                id="t3p-mode-select"
-                className="t3p-select"
-                value={draftMode}
-                onChange={(e) => setDraftMode(e.target.value)}
-              >
-                <option value="thread-details">{t("modeThreadDetails")}</option>
-                <option value="model-inline">{t("modeModelInline")}</option>
-              </select>
-            </div>
-            <p className="t3p-field-hint">
-              {draftMode === "model-inline"
-                ? t("modeModelInlineHint")
-                : t("modeThreadDetailsHint")}
-            </p>
+          <div className="t3p-popover-section t3p-row-between">
+            <label className="t3p-field-label" htmlFor="t3p-mode-select">
+              {t("displayMode")}
+            </label>
+            <select
+              id="t3p-mode-select"
+              className="t3p-select"
+              value={draftMode}
+              onChange={(e) => setDraftMode(e.target.value)}
+            >
+              <option value="thread-details">{t("modeThreadDetails")}</option>
+              <option value="model-inline">{t("modeModelInline")}</option>
+            </select>
           </div>
 
           <div className="t3p-popover-section t3p-row-between">
@@ -144,16 +147,6 @@ export function SettingsPopover({
 
           <div className="t3p-popover-footer">
             <span className="t3p-shortcut-note">{t("shortcutHint")}</span>
-            <div className="t3p-footer-actions">
-              <button
-                type="button"
-                className="t3p-save-btn"
-                disabled={!hasChanges}
-                onClick={handleSave}
-              >
-                {t("save")}
-              </button>
-            </div>
           </div>
         </Popover.Content>
       </Popover.Portal>

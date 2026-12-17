@@ -1,6 +1,7 @@
-import React from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "./App.jsx";
+import type { Root } from "react-dom/client";
+import "../core/types.ts";
+import { App } from "./App.tsx";
 import "./styles.css";
 
 (function bootstrapT3PluginUi() {
@@ -14,8 +15,9 @@ import "./styles.css";
   Host.registerPlugin({
     id: "tps-monitor",
     name: "TPS Monitor",
-    version: "0.4.0",
-    description: "Minimalist TPS curve in Thread Details and live tok/s next to the model picker.",
+    version: "0.5.0",
+    description:
+      "Minimalist TPS curve in Thread Details and live tok/s in the Composer powered by Vite+ & TypeScript.",
     defaultEnabled: true,
 
     setup(ctx) {
@@ -57,8 +59,8 @@ import "./styles.css";
         setMode: (mode) => ctx.host.setHudMode(mode),
       };
 
-      let reactRoot = null;
-      let container = null;
+      let reactRoot: Root | null = null;
+      let container: HTMLDivElement | null = null;
 
       ctx.onDomReady(() => {
         if (document.getElementById("t3-plugin-react-root")) return;

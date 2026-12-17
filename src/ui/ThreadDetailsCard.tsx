@@ -1,8 +1,32 @@
-import React from "react";
 import { Settings2 } from "lucide-react";
-import { EcgIcon } from "./EcgIcon.jsx";
-import { TpsCurveChart } from "./TpsCurveChart.jsx";
-import { SettingsPopover } from "./SettingsPopover.jsx";
+import type {
+  HudMode,
+  LocalePreference,
+  ModelLeaderboardEntry,
+  TpsEngineApi,
+  TranslatorFn,
+  TurnMetrics,
+} from "../core/types.ts";
+import { EcgIcon } from "./EcgIcon.tsx";
+import type { EcgState } from "./EcgIcon.tsx";
+import type { MessageKey } from "./i18n.ts";
+import { SettingsPopover } from "./SettingsPopover.tsx";
+import { TpsCurveChart } from "./TpsCurveChart.tsx";
+
+export interface ThreadDetailsCardProps {
+  turn: TurnMetrics | null;
+  hudMode: HudMode;
+  onSelectHudMode: (mode: HudMode) => void;
+  localePref: LocalePreference;
+  detectedLocale: string;
+  onSelectLocale: (pref: LocalePreference) => void;
+  leaderboard: ModelLeaderboardEntry[];
+  onClearHistory: () => void;
+  settingsOpen: boolean;
+  onSettingsOpenChange: (open: boolean) => void;
+  t: TranslatorFn<MessageKey>;
+  engine: TpsEngineApi;
+}
 
 export function ThreadDetailsCard({
   turn,
@@ -17,35 +41,35 @@ export function ThreadDetailsCard({
   onSettingsOpenChange,
   t,
   engine,
-}) {
+}: ThreadDetailsCardProps) {
   const isRunning = Boolean(turn?.isRunning);
   const waitingOnTool = Boolean(turn?.waitingOnTool);
   const ttftPending = Boolean(turn?.ttftPending);
-  const series = turn?.tpsSeries || [];
+  const series = turn?.tpsSeries ?? [];
   const hasCurve = series.length > 0;
 
-  const iconState = waitingOnTool
+  const iconState: EcgState = waitingOnTool
     ? "tool"
-    : isRunning && !ttftPending && turn?.displayTps > 0
+    : isRunning && !ttftPending && (turn?.displayTps ?? 0) > 0
       ? "live"
       : "idle";
 
   const displayNumber =
     turn && !ttftPending && turn.displayTps > 0 ? engine.formatTps(turn.displayTps) : null;
 
-  const subItems = [];
+  const subItems: string[] = [];
   if (turn && !ttftPending && turn.liveTtftMs !== null) {
     subItems.push(
       t("firstTokenLabel", {
         ttft: engine.formatTtft(turn.liveTtftMs),
-      })
+      }),
     );
   }
   if (turn && turn.outputTokens > 0) {
     subItems.push(
       t("outputLabel", {
         tokens: engine.formatTokens(turn.outputTokens),
-      })
+      }),
     );
   }
 
@@ -63,7 +87,7 @@ export function ThreadDetailsCard({
                 <span className="t3p-speed-value">{displayNumber}</span>
                 <span className="t3p-speed-unit">tok/s</span>
               </span>
-            ) : ttftPending ? (
+            ) : ttftPending && turn ? (
               <span className="t3p-speed-group t3p-mono">
                 <span className="t3p-speed-pending">{engine.formatTtft(turn.liveTtftMs)}</span>
                 <span className="t3p-speed-unit">{t("waitingFirstToken")}</span>
@@ -118,7 +142,7 @@ export function ThreadDetailsCard({
       {hasCurve && (
         <TpsCurveChart
           series={series}
-          avgTps={turn?.genTps || 0}
+          avgTps={turn?.genTps ?? 0}
           isRunning={isRunning}
           t={t}
           formatTps={engine.formatTps}

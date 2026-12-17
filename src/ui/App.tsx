@@ -1,13 +1,41 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MESSAGES } from "./i18n.js";
-import { ThreadDetailsCard } from "./ThreadDetailsCard.jsx";
-import { ModelInlineBadge } from "./ModelInlineBadge.jsx";
-import { SettingsPopover } from "./SettingsPopover.jsx";
+import type {
+  HudMode,
+  LocalePreference,
+  PluginHost,
+  TpsEngineApi,
+  TpsStoreLike,
+} from "../core/types.ts";
+import { MESSAGES } from "./i18n.ts";
+import { ModelInlineBadge } from "./ModelInlineBadge.tsx";
+import { SettingsPopover } from "./SettingsPopover.tsx";
+import { ThreadDetailsCard } from "./ThreadDetailsCard.tsx";
 
 const TAIL_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function isElementVisible(el) {
+interface DetailsMountEntry {
+  key: string;
+  hostEl: HTMLDivElement;
+  cardEl: Element;
+  containerEl: Element;
+  explicitThreadId: string | null;
+}
+
+interface InlineMountEntry {
+  key: string;
+  hostEl: HTMLSpanElement;
+  pickerEl: Element;
+  explicitThreadId: string | null;
+}
+
+export interface AppProps {
+  host: PluginHost;
+  engine: TpsEngineApi;
+  store: TpsStoreLike;
+}
+
+function isElementVisible(el: Element | null): el is Element {
   if (!el || !el.isConnected) return false;
   if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("hidden")) return false;
   const style = window.getComputedStyle(el);
@@ -15,11 +43,10 @@ function isElementVisible(el) {
     return false;
   }
   const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
-  return true;
+  return rect.width > 0 && rect.height > 0;
 }
 
-function extractDetailsThreadId(card) {
+function extractDetailsThreadId(card: Element): string | null {
   const focusHost = card.closest("[data-workspace-focus-key]");
   if (focusHost) {
     const key = focusHost.getAttribute("data-workspace-focus-key") || "";
@@ -42,14 +69,14 @@ function extractDetailsThreadId(card) {
   return null;
 }
 
-function extractModelPickerThreadId(picker) {
+function extractModelPickerThreadId(picker: Element): string | null {
   const sidePane = picker.closest("[data-side-chat-pane]");
   if (sidePane) {
     const sideId = (sidePane.getAttribute("data-side-chat-pane") || "").trim();
     if (sideId) return sideId;
   }
   const mainDetails = document.querySelector(
-    '[data-thread-details-panel="inline"][data-workspace-focus-key^="details:"]'
+    '[data-thread-details-panel="inline"][data-workspace-focus-key^="details:"]',
   );
   if (mainDetails) {
     const extracted = extractDetailsThreadId(mainDetails);
@@ -58,15 +85,15 @@ function extractModelPickerThreadId(picker) {
   return null;
 }
 
-function resolveDetailsContainer(card) {
+function resolveDetailsContainer(card: Element): Element {
   const viewport =
     card.querySelector('[data-slot="scroll-area-viewport"]') ||
     card.querySelector("[data-base-ui-scroll-area-viewport]") ||
     card.querySelector("[data-scroll-area-viewport]");
 
-  let container = viewport && viewport.firstElementChild ? viewport.firstElementChild : card;
+  let container: Element =
+    viewport && viewport.firstElementChild ? viewport.firstElementChild : card;
 
-  // Step past Base UI ScrollArea.Content wrapper so we append into T3 Code's measured content div
   if (
     viewport &&
     container instanceof HTMLElement &&
@@ -74,7 +101,8 @@ function resolveDetailsContainer(card) {
       container.getAttribute("data-slot") === "scroll-area-content")
   ) {
     const nonPluginChildren = Array.from(container.children).filter(
-      (child) => child instanceof HTMLElement && !child.hasAttribute("data-t3p-mount")
+      (child): child is HTMLElement =>
+        child instanceof HTMLElement && !child.hasAttribute("data-t3p-mount"),
     );
     if (nonPluginChildren.length === 1 && nonPluginChildren[0].tagName === "DIV") {
       container = nonPluginChildren[0];
@@ -83,17 +111,18 @@ function resolveDetailsContainer(card) {
   return container;
 }
 
-function collectVisibleModelPickers() {
+function collectVisibleModelPickers(): Element[] {
   const primary = Array.from(document.querySelectorAll("[data-chat-provider-model-picker]")).filter(
-    isElementVisible
+    isElementVisible,
   );
   const unavailable = Array.from(
-    document.querySelectorAll('[data-chat-provider-unavailable="true"]')
+    document.querySelectorAll('[data-chat-provider-unavailable="true"]'),
   ).filter(isElementVisible);
 
-  // Avoid mounting twice in the same composer footer if both nodes exist
-  const usedParents = new Set(primary.map((el) => el.parentElement).filter(Boolean));
-  const combined = [...primary];
+  const usedParents = new Set<Element>(
+    primary.map((el) => el.parentElement).filter((p): p is HTMLElement => p !== null),
+  );
+  const combined: Element[] = [...primary];
   for (const el of unavailable) {
     if (el.parentElement && !usedParents.has(el.parentElement)) {
       combined.push(el);
@@ -103,25 +132,24 @@ function collectVisibleModelPickers() {
   return combined;
 }
 
-export function App({ host, engine, store }) {
+export function App({ host, engine, store }: AppProps) {
   const [, setTick] = useState(0);
-  const [hudMode, setHudMode] = useState(() => host.getHudMode());
-  const [locale, setLocale] = useState(() => host.getLocale());
-  const [localePref, setLocalePref] = useState(() => host.getLocalePreference());
-  const [detectedLocale, setDetectedLocale] = useState(() => host.getDetectedLocale());
-  const [mainThreadId, setMainThreadId] = useState(() => host.getActiveThreadId());
-  const [openSettingsKey, setOpenSettingsKey] = useState(null);
+  const [hudMode, setHudMode] = useState<HudMode>(() => host.getHudMode());
+  const [locale, setLocale] = useState<string>(() => host.getLocale());
+  const [localePref, setLocalePref] = useState<LocalePreference>(() => host.getLocalePreference());
+  const [detectedLocale, setDetectedLocale] = useState<string>(() => host.getDetectedLocale());
+  const [mainThreadId, setMainThreadId] = useState<string | null>(() => host.getActiveThreadId());
+  const [openSettingsKey, setOpenSettingsKey] = useState<string | null>(null);
 
-  const [detailsMounts, setDetailsMounts] = useState([]);
-  const [inlineMounts, setInlineMounts] = useState([]);
+  const [detailsMounts, setDetailsMounts] = useState<DetailsMountEntry[]>([]);
+  const [inlineMounts, setInlineMounts] = useState<InlineMountEntry[]>([]);
 
-  const detailsMapRef = useRef(new Map());
-  const inlineMapRef = useRef(new Map());
+  const detailsMapRef = useRef<Map<Element, DetailsMountEntry>>(new Map());
+  const inlineMapRef = useRef<Map<Element, InlineMountEntry>>(new Map());
   const mountSeqRef = useRef(0);
 
   const t = useMemo(() => host.createTranslator(MESSAGES), [host, locale]);
 
-  // Subscribe to store, thread navigation, locale, and HUD mode updates
   useEffect(() => {
     const bump = () => setTick((v) => v + 1);
     const unsubStore = store.subscribe(bump);
@@ -152,13 +180,20 @@ export function App({ host, engine, store }) {
     };
   }, [host, store]);
 
-  // Manage multi-instance portal targets (main chat + side chat independently)
   useEffect(() => {
-    let rafId = null;
-    let cardResizeObserver = null;
-    const observedCards = new Set();
+    let rafId: number | null = null;
+    let cardResizeObserver: ResizeObserver | null = null;
+    const observedCards = new Set<Element>();
 
-    const syncObservedCards = (cards) => {
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        syncMounts();
+      });
+    };
+
+    const syncObservedCards = (cards: Element[]) => {
       if (typeof ResizeObserver !== "function") return;
       if (!cardResizeObserver) {
         cardResizeObserver = new ResizeObserver(scheduleSync);
@@ -203,19 +238,11 @@ export function App({ host, engine, store }) {
       }
     };
 
-    const scheduleSync = () => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        syncMounts();
-      });
-    };
-
     const syncMounts = () => {
       if (hudMode === "thread-details") {
         cleanupAllInline();
         const allCards = Array.from(document.querySelectorAll("[data-thread-details-card]")).filter(
-          (el) => el.isConnected
+          (el) => el.isConnected,
         );
         syncObservedCards(allCards);
 
@@ -267,7 +294,7 @@ export function App({ host, engine, store }) {
           const nextList = Array.from(map.values()).map((e) => ({ ...e }));
           setDetailsMounts(nextList);
           setOpenSettingsKey((prev) =>
-            prev && prev !== "fallback" && !nextList.some((m) => m.key === prev) ? null : prev
+            prev && prev !== "fallback" && !nextList.some((m) => m.key === prev) ? null : prev,
           );
         }
       } else {
@@ -321,7 +348,7 @@ export function App({ host, engine, store }) {
           const nextList = Array.from(map.values()).map((e) => ({ ...e }));
           setInlineMounts(nextList);
           setOpenSettingsKey((prev) =>
-            prev && prev !== "fallback" && !nextList.some((m) => m.key === prev) ? null : prev
+            prev && prev !== "fallback" && !nextList.some((m) => m.key === prev) ? null : prev,
           );
         }
       }
@@ -360,7 +387,6 @@ export function App({ host, engine, store }) {
 
   const fallbackThreadId = mainThreadId || store.activeThreadId || null;
 
-  // Resolve per-mount summaries so main chat and side chat never mix data
   const resolvedDetails = detailsMounts.map((mount) => {
     const threadId = mount.explicitThreadId || fallbackThreadId;
     const summary = store.getThreadSummary(threadId);
@@ -375,7 +401,6 @@ export function App({ host, engine, store }) {
     return { mount, threadId, turn, isSettingsOpen };
   });
 
-  // Live 180ms tick while ANY mounted thread (main or side chat) is actively generating
   const anyRunning =
     hudMode === "thread-details"
       ? resolvedDetails.some((item) => Boolean(item.turn && item.turn.isRunning))
@@ -387,12 +412,11 @@ export function App({ host, engine, store }) {
     return () => clearInterval(timer);
   }, [anyRunning]);
 
-  // Option+T (Alt+T) opens Settings on the primary mounted anchor (or fallback anchor)
-  const activeMountsRef = useRef([]);
+  const activeMountsRef = useRef<Array<{ key: string }>>([]);
   activeMountsRef.current = hudMode === "thread-details" ? detailsMounts : inlineMounts;
 
   useEffect(() => {
-    const onKeyDown = (e) => {
+    const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyT") {
         e.preventDefault();
         setOpenSettingsKey((prev) => {
@@ -410,10 +434,12 @@ export function App({ host, engine, store }) {
 
   const sharedSettingsBase = {
     hudMode,
-    onSelectHudMode: (next) => host.setHudMode(next),
+    onSelectHudMode: (next: HudMode) => {
+      host.setHudMode(next);
+    },
     localePref,
     detectedLocale,
-    onSelectLocale: (pref) => host.setLocalePreference(pref),
+    onSelectLocale: (pref: LocalePreference) => host.setLocalePreference(pref),
     leaderboard,
     onClearHistory: () => store.clearHistory(),
     t,
@@ -432,8 +458,8 @@ export function App({ host, engine, store }) {
               onSettingsOpenChange={(open) => setOpenSettingsKey(open ? mount.key : null)}
             />,
             mount.hostEl,
-            mount.key
-          )
+            mount.key,
+          ),
         )}
 
       {hudMode === "model-inline" &&
@@ -446,8 +472,8 @@ export function App({ host, engine, store }) {
               onSettingsOpenChange={(open) => setOpenSettingsKey(open ? mount.key : null)}
             />,
             mount.hostEl,
-            mount.key
-          )
+            mount.key,
+          ),
         )}
 
       {openSettingsKey === "fallback" && (
@@ -458,7 +484,9 @@ export function App({ host, engine, store }) {
             side="top"
             align="end"
             hudMode={hudMode}
-            onSelectHudMode={(next) => host.setHudMode(next)}
+            onSelectHudMode={(next) => {
+              host.setHudMode(next);
+            }}
             localePref={localePref}
             detectedLocale={detectedLocale}
             onSelectLocale={(pref) => host.setLocalePreference(pref)}

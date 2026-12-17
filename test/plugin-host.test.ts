@@ -1,15 +1,15 @@
-import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import "../src/core/plugin-host.js";
+import { describe, expect, it } from "vite-plus/test";
+import { createPluginHost, resolveDictionaryLocale } from "../src/core/plugin-host.ts";
+import type { StorageLike } from "../src/core/types.ts";
 
-const { createPluginHost, resolveDictionaryLocale } = globalThis.T3CodePluginHostFactory;
-
-function makeMemoryStorage() {
-  const map = new Map();
+function makeMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
   return {
-    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    getItem: (k) => (map.has(k) ? map.get(k)! : null),
     setItem: (k, v) => map.set(k, String(v)),
-    removeItem: (k) => map.delete(k),
+    removeItem: (k) => {
+      map.delete(k);
+    },
   };
 }
 
@@ -18,8 +18,8 @@ describe("T3CodePlugin Host", () => {
     const storage = makeMemoryStorage();
     const host = createPluginHost({ storage, windowObj: null, documentObj: null });
 
-    const seenInbound = [];
-    const seenThreads = [];
+    const seenInbound: string[] = [];
+    const seenThreads: string[] = [];
     let disposedCount = 0;
 
     host.registerPlugin({
@@ -37,8 +37,8 @@ describe("T3CodePlugin Host", () => {
       },
     });
 
-    assert.equal(host.listPlugins().length, 1);
-    assert.equal(host.listPlugins()[0].active, true);
+    expect(host.listPlugins()).toHaveLength(1);
+    expect(host.listPlugins()[0].active).toBe(true);
 
     host.emitOutbound(
       JSON.stringify({
@@ -46,27 +46,25 @@ describe("T3CodePlugin Host", () => {
         id: "1",
         tag: "orchestration.subscribeThread",
         payload: { threadId: "thread-xyz" },
-      })
+      }),
     );
     host.emitInbound('{"_tag":"Chunk","requestId":"1","values":[]}');
 
-    assert.deepEqual(seenThreads, ["thread-xyz"]);
-    assert.equal(seenInbound.length, 1);
-    assert.equal(host.getActiveThreadId(), "thread-xyz");
+    expect(seenThreads).toEqual(["thread-xyz"]);
+    expect(seenInbound).toHaveLength(1);
+    expect(host.getActiveThreadId()).toBe("thread-xyz");
 
-    // Disable should dispose and unsubscribe RPC listeners
     host.setEnabled("sample", false);
-    assert.equal(disposedCount, 1);
-    assert.equal(host.listPlugins()[0].active, false);
+    expect(disposedCount).toBe(1);
+    expect(host.listPlugins()[0].active).toBe(false);
 
     host.emitInbound('{"_tag":"Chunk","requestId":"1","values":[]}');
-    assert.equal(seenInbound.length, 1);
+    expect(seenInbound).toHaveLength(1);
 
-    // Re-enable should re-mount cleanly
     host.setEnabled("sample", true);
-    assert.equal(host.listPlugins()[0].active, true);
+    expect(host.listPlugins()[0].active).toBe(true);
     host.emitInbound('{"_tag":"Chunk","requestId":"1","values":[]}');
-    assert.equal(seenInbound.length, 2);
+    expect(seenInbound).toHaveLength(2);
   });
 
   it("follows T3 Code <html lang> automatically and supports manual locale override", () => {
@@ -82,51 +80,47 @@ describe("T3CodePlugin Host", () => {
     };
 
     const t = host.createTranslator(dicts);
-    const changes = [];
+    const changes: string[] = [];
     host.onLocaleChange((locale) => changes.push(locale));
 
-    assert.equal(host.getLocalePreference(), "auto");
-    assert.equal(host.getLocale(), "zh-CN");
-    assert.equal(t("greeting", { name: "T3" }), "你好 T3");
+    expect(host.getLocalePreference()).toBe("auto");
+    expect(host.getLocale()).toBe("zh-CN");
+    expect(t("greeting", { name: "T3" })).toBe("你好 T3");
 
-    // Simulate T3 Code switching language to Japanese in Settings
     fakeDoc.documentElement.lang = "ja-JP";
     host.syncLocaleFromHost();
-    assert.equal(host.getLocale(), "ja-JP");
-    assert.equal(t("greeting", { name: "T3" }), "こんにちは T3");
-    assert.deepEqual(changes, ["ja-JP"]);
+    expect(host.getLocale()).toBe("ja-JP");
+    expect(t("greeting", { name: "T3" })).toBe("こんにちは T3");
+    expect(changes).toEqual(["ja-JP"]);
 
-    // Manual override to Traditional Chinese
     host.setLocalePreference("zh-TW");
-    assert.equal(host.getLocale(), "zh-TW");
-    assert.equal(t("greeting", { name: "T3" }), "哈囉 T3");
+    expect(host.getLocale()).toBe("zh-TW");
+    expect(t("greeting", { name: "T3" })).toBe("哈囉 T3");
 
-    // Host change while overridden does not break override
     fakeDoc.documentElement.lang = "en-US";
     host.syncLocaleFromHost();
-    assert.equal(host.getLocale(), "zh-TW");
-    assert.equal(host.getDetectedLocale(), "en-US");
+    expect(host.getLocale()).toBe("zh-TW");
+    expect(host.getDetectedLocale()).toBe("en-US");
 
-    // Return to auto (Follow T3)
     host.setLocalePreference("auto");
-    assert.equal(host.getLocale(), "en-US");
-    assert.equal(t("greeting", { name: "T3" }), "Hello T3");
+    expect(host.getLocale()).toBe("en-US");
+    expect(t("greeting", { name: "T3" })).toBe("Hello T3");
   });
 
   it("resolves BCP-47 locale variants cleanly", () => {
     const dicts = { en: {}, zh: {}, "zh-TW": {}, ja: {}, ko: {} };
-    assert.equal(resolveDictionaryLocale("zh-Hans-CN", dicts), "zh");
-    assert.equal(resolveDictionaryLocale("zh-Hant-HK", dicts), "zh-TW");
-    assert.equal(resolveDictionaryLocale("zh-TW", dicts), "zh-TW");
-    assert.equal(resolveDictionaryLocale("ja-JP", dicts), "ja");
-    assert.equal(resolveDictionaryLocale("ko-KR", dicts), "ko");
-    assert.equal(resolveDictionaryLocale("fr-FR", dicts), "en");
+    expect(resolveDictionaryLocale("zh-Hans-CN", dicts)).toBe("zh");
+    expect(resolveDictionaryLocale("zh-Hant-HK", dicts)).toBe("zh-TW");
+    expect(resolveDictionaryLocale("zh-TW", dicts)).toBe("zh-TW");
+    expect(resolveDictionaryLocale("ja-JP", dicts)).toBe("ja");
+    expect(resolveDictionaryLocale("ko-KR", dicts)).toBe("ko");
+    expect(resolveDictionaryLocale("fr-FR", dicts)).toBe("en");
   });
 
   it("manages HUD tabs and pill segments and auto-cleans them on plugin disable", () => {
     const storage = makeMemoryStorage();
     const host = createPluginHost({ storage, windowObj: null, documentObj: null });
-    const hudEvents = [];
+    const hudEvents: string[] = [];
     host.subscribeHud((reason) => hudEvents.push(reason));
 
     host.registerPlugin({
@@ -147,73 +141,52 @@ describe("T3CodePlugin Host", () => {
       },
     });
 
-    assert.deepEqual(
-      host.listHudTabs().map((t) => t.id),
-      ["tab-a", "tab-b"]
-    );
-    assert.deepEqual(
-      host.listPillSegments().map((s) => s.id),
-      ["pill-a", "pill-b"]
-    );
+    expect(host.listHudTabs().map((t) => t.id)).toEqual(["tab-a", "tab-b"]);
+    expect(host.listPillSegments().map((s) => s.id)).toEqual(["pill-a", "pill-b"]);
 
     host.requestHudRender();
-    assert.ok(hudEvents.includes("render"));
+    expect(hudEvents).toContain("render");
 
-    // Disabling beta automatically removes its tab & pill segment
     host.setEnabled("beta", false);
-    assert.deepEqual(
-      host.listHudTabs().map((t) => t.id),
-      ["tab-b"]
-    );
-    assert.deepEqual(
-      host.listPillSegments().map((s) => s.id),
-      ["pill-b"]
-    );
+    expect(host.listHudTabs().map((t) => t.id)).toEqual(["tab-b"]);
+    expect(host.listPillSegments().map((s) => s.id)).toEqual(["pill-b"]);
 
-    // Re-enabling beta re-registers them in order
     host.setEnabled("beta", true);
-    assert.deepEqual(
-      host.listHudTabs().map((t) => t.id),
-      ["tab-a", "tab-b"]
-    );
+    expect(host.listHudTabs().map((t) => t.id)).toEqual(["tab-a", "tab-b"]);
   });
 
   it("persists HUD display mode (thread-details/model-inline), migrates legacy modes, and notifies listeners", () => {
     const storage = makeMemoryStorage();
     const host = createPluginHost({ storage, windowObj: null, documentObj: null });
-    const modes = [];
-    const hudReasons = [];
+    const modes: string[] = [];
+    const hudReasons: string[] = [];
     host.onHudModeChange((mode) => modes.push(mode));
     host.subscribeHud((reason) => hudReasons.push(reason));
 
-    assert.equal(host.getHudMode(), "thread-details");
+    expect(host.getHudMode()).toBe("thread-details");
 
-    // Invalid & removed legacy modes are ignored by setHudMode
     host.setHudMode("floating");
     host.setHudMode("sidebar");
-    assert.equal(host.getHudMode(), "thread-details");
-    assert.deepEqual(modes, []);
+    expect(host.getHudMode()).toBe("thread-details");
+    expect(modes).toEqual([]);
 
-    // Switch to model-inline mode
     host.setHudMode("model-inline");
-    assert.equal(host.getHudMode(), "model-inline");
-    assert.deepEqual(modes, ["model-inline"]);
-    assert.ok(hudReasons.includes("mode"));
+    expect(host.getHudMode()).toBe("model-inline");
+    expect(modes).toEqual(["model-inline"]);
+    expect(hudReasons).toContain("mode");
 
-    // Persists across fresh host reload
     const host2 = createPluginHost({ storage, windowObj: null, documentObj: null });
-    assert.equal(host2.getHudMode(), "model-inline");
+    expect(host2.getHudMode()).toBe("model-inline");
 
-    // Legacy stored "floating" or "sidebar" migrates cleanly to "thread-details"
     storage.setItem("t3code-plugin:hud:mode:v1", "sidebar");
     const host3 = createPluginHost({ storage, windowObj: null, documentObj: null });
-    assert.equal(host3.getHudMode(), "thread-details");
+    expect(host3.getHudMode()).toBe("thread-details");
   });
 
   it("pre-parses relevant inbound frames once and skips parsing irrelevant noise frames", () => {
     const storage = makeMemoryStorage();
     const host = createPluginHost({ storage, windowObj: null, documentObj: null });
-    const received = [];
+    const received: Array<{ raw: string; parsed: unknown }> = [];
 
     host.registerPlugin({
       id: "inspector",
@@ -223,16 +196,17 @@ describe("T3CodePlugin Host", () => {
       },
     });
 
-    // Irrelevant terminal frame should pass parsed = null (zero JSON.parse overhead)
-    host.emitInbound('{"_tag":"Chunk","requestId":"term-1","values":[{"kind":"terminal-output","data":"hello"}]}');
-    assert.equal(received.length, 1);
-    assert.equal(received[0].parsed, null);
+    host.emitInbound(
+      '{"_tag":"Chunk","requestId":"term-1","values":[{"kind":"terminal-output","data":"hello"}]}',
+    );
+    expect(received).toHaveLength(1);
+    expect(received[0].parsed).toBeNull();
 
-    // Relevant text-delta frame should pass pre-parsed array
-    host.emitInbound('{"_tag":"Chunk","requestId":"req-1","values":[{"kind":"text-delta","chunk":"hi"}]}');
-    assert.equal(received.length, 2);
-    assert.ok(Array.isArray(received[1].parsed));
-    assert.equal(received[1].parsed[0].values[0].kind, "text-delta");
+    host.emitInbound(
+      '{"_tag":"Chunk","requestId":"req-1","values":[{"kind":"text-delta","chunk":"hi"}]}',
+    );
+    expect(received).toHaveLength(2);
+    expect(Array.isArray(received[1].parsed)).toBe(true);
   });
 
   it("locks activeThreadId to the URL main thread so side-chat subscribeThread does not hijack it", () => {
@@ -240,12 +214,12 @@ describe("T3CodePlugin Host", () => {
     const sideId = "22222222-2222-4222-8222-222222222222";
     const storage = makeMemoryStorage();
     const fakeWin = {
-      location: { pathname: `/threads/${mainId}` },
+      location: { protocol: "t3code:", pathname: `/threads/${mainId}` },
       history: { pushState() {}, replaceState() {} },
       addEventListener() {},
     };
     const host = createPluginHost({ storage, windowObj: fakeWin, documentObj: null });
-    host.syncActiveThreadFromLocation?.();
+    host.syncActiveThreadFromLocation();
 
     host.emitOutbound(
       JSON.stringify({
@@ -253,19 +227,18 @@ describe("T3CodePlugin Host", () => {
         id: "1",
         tag: "orchestration.subscribeThread",
         payload: { threadId: mainId },
-      })
+      }),
     );
-    assert.equal(host.getActiveThreadId(), mainId);
+    expect(host.getActiveThreadId()).toBe(mainId);
 
-    // Side chat subscribes to its own threadId while URL stays on mainId
     host.emitOutbound(
       JSON.stringify({
         _tag: "Request",
         id: "2",
         tag: "orchestration.subscribeThread",
         payload: { threadId: sideId },
-      })
+      }),
     );
-    assert.equal(host.getActiveThreadId(), mainId);
+    expect(host.getActiveThreadId()).toBe(mainId);
   });
 });

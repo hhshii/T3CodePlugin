@@ -1,24 +1,31 @@
 {
   "name": "t3-code-plugin",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
-  "description": "Minimalist React + Radix UI TPS plugin for T3 Code Desktop (Thread Details interactive curve & live tok/s beside the model picker).",
+  "description": "Minimalist React + Radix UI + TypeScript TPS plugin for T3 Code Desktop, powered by Vite+.",
   "type": "module",
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "dev": "node scripts/build.mjs --watch",
-    "test": "node --test test/*.test.mjs",
-    "bench": "node scripts/benchmark.mjs"
+    "build": "vp build",
+    "build:clean": "T3_CLEAN=1 vp build",
+    "dev": "vp build --watch",
+    "test": "vp test run",
+    "check": "vp check",
+    "typecheck": "tsc --noEmit",
+    "bench": "node scripts/benchmark.ts"
+  },
+  "devDependencies": {
+    "@radix-ui/react-popover": "^1.4.0",
+    "@types/node": "^25.5.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3",
+    "vite-plus": "^1.11.0"
   },
   "engines": {
     "node": ">=20"
   },
-  "devDependencies": {
-    "@radix-ui/react-popover": "^1.4.0",
-    "@radix-ui/react-switch": "^1.4.5",
-    "esbuild": "^0.28.2",
-    "lucide-react": "^1.94.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
-  }
+  "packageManager": "npm@12.2.3"
 }

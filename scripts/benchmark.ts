@@ -1,19 +1,23 @@
-#!/usr/bin/env node
 /**
  * Repeatable performance benchmark for T3CodePlugin (RPC ingestion,
  * snapshot batching, streaming text-delta throughput, and time-series summary reads).
  *
  * Usage:
- *   npm run bench
+ *   vp run bench
  */
 
-import "../src/core/plugin-host.js";
-import "../src/core/tps-engine.js";
+import { createPluginHost } from "../src/core/plugin-host.ts";
+import { TpsStore } from "../src/core/tps-engine.ts";
+import type { StorageLike } from "../src/core/types.ts";
 
-const { createPluginHost } = globalThis.T3CodePluginHostFactory;
-const TpsEngine = globalThis.T3TpsEngine;
+interface Workload {
+  subFrame: string;
+  snapFrame: string;
+  deltaFrames: string[];
+  noiseFrame: string;
+}
 
-function buildWorkload() {
+function buildWorkload(): Workload {
   const baseMs = Date.parse("2026-12-16T10:00:00.000Z");
   const turns = [];
   const items = [];
@@ -69,7 +73,7 @@ function buildWorkload() {
       },
     ],
   });
-  const deltaFrames = [];
+  const deltaFrames: string[] = [];
   for (let d = 0; d < 300; d++) {
     deltaFrames.push(
       JSON.stringify({
@@ -84,7 +88,7 @@ function buildWorkload() {
             occurredAt: new Date(baseMs + 39 * 20000 + 500 + d * 20).toISOString(),
           },
         ],
-      })
+      }),
     );
   }
   const noiseFrame = JSON.stringify({
@@ -96,20 +100,22 @@ function buildWorkload() {
   return { subFrame, snapFrame, deltaFrames, noiseFrame };
 }
 
-function runTrial(workload) {
-  const map = new Map();
+function runTrial(workload: Workload) {
+  const map = new Map<string, string>();
   let storageWrites = 0;
-  const storage = {
-    getItem: (k) => (map.has(k) ? map.get(k) : null),
+  const storage: StorageLike = {
+    getItem: (k) => (map.has(k) ? map.get(k)! : null),
     setItem: (k, v) => {
       storageWrites += 1;
       map.set(k, String(v));
     },
-    removeItem: (k) => map.delete(k),
+    removeItem: (k) => {
+      map.delete(k);
+    },
   };
 
   const host = createPluginHost({ storage, windowObj: null, documentObj: null });
-  const store = new TpsEngine.TpsStore({ storage });
+  const store = new TpsStore({ storage });
   host.registerPlugin({
     id: "bench-tps",
     name: "Bench TPS",
@@ -149,7 +155,7 @@ function runTrial(workload) {
 }
 
 const workload = buildWorkload();
-runTrial(workload); // warm up JIT
+runTrial(workload);
 const trials = 5;
 const acc = { tSnap: 0, tNoise: 0, tDeltas: 0, tReads: 0, storageWrites: 0 };
 for (let i = 0; i < trials; i++) {
@@ -171,6 +177,6 @@ console.log(
       snapshotStorageWrites: acc.storageWrites,
     },
     null,
-    2
-  )
+    2,
+  ),
 );

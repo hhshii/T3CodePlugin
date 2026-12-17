@@ -1,4 +1,37 @@
-export const LOCALE_OPTIONS = [
+export type MessageKey =
+  | "title"
+  | "settings"
+  | "settingsDesc"
+  | "displayMode"
+  | "modeThreadDetails"
+  | "modeModelInline"
+  | "modeThreadDetailsHint"
+  | "modeModelInlineHint"
+  | "save"
+  | "language"
+  | "followT3"
+  | "modelHistory"
+  | "clear"
+  | "emptyState"
+  | "waitingFirstToken"
+  | "toolWait"
+  | "liveBadge"
+  | "estBadge"
+  | "firstTokenLabel"
+  | "outputLabel"
+  | "peakLabel"
+  | "turnsMeta"
+  | "turnsMetaNoTtft"
+  | "shortcutHint"
+  | "inlineTooltip";
+
+export interface LocaleOption {
+  value: string;
+  label?: string;
+  labelKey?: MessageKey;
+}
+
+export const LOCALE_OPTIONS: readonly LocaleOption[] = [
   { value: "auto", labelKey: "followT3" },
   { value: "zh", label: "简体中文" },
   { value: "zh-TW", label: "繁體中文" },
@@ -7,7 +40,7 @@ export const LOCALE_OPTIONS = [
   { value: "ko", label: "한국어" },
 ];
 
-export const MESSAGES = {
+export const MESSAGES: Record<string, Record<MessageKey, string>> = {
   en: {
     title: "TPS",
     settings: "Settings",

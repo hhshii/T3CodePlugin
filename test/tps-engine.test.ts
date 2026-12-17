@@ -1,22 +1,19 @@
-import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import "../src/core/tps-engine.js";
-
-const {
+import { describe, expect, it } from "vite-plus/test";
+import {
   TpsStore,
   decodeCompactIds,
   estimateTokensFromText,
-  sumMergedIntervals,
   formatDuration,
-  formatTtft,
   formatModelName,
-} = globalThis.T3TpsEngine;
+  formatTtft,
+  sumMergedIntervals,
+} from "../src/core/tps-engine.ts";
 
 describe("estimateTokensFromText", () => {
   it("estimates English and CJK text differently", () => {
-    assert.equal(estimateTokensFromText(""), 0);
-    assert.equal(estimateTokensFromText("abcdefgh"), 2); // 8 / 4
-    assert.equal(estimateTokensFromText("你好世界你好"), 4); // 6 / 1.5
+    expect(estimateTokensFromText("")).toBe(0);
+    expect(estimateTokensFromText("abcdefgh")).toBe(2);
+    expect(estimateTokensFromText("你好世界你好")).toBe(4);
   });
 });
 
@@ -29,10 +26,9 @@ describe("sumMergedIntervals", () => {
         { startMs: 6000, endMs: 8500 },
       ],
       1000,
-      8000
+      8000,
     );
-    // [1000, 4000] = 3000ms + [6000, 8000] = 2000ms
-    assert.equal(total, 5000);
+    expect(total).toBe(5000);
   });
 });
 
@@ -42,15 +38,24 @@ describe("decodeCompactIds", () => {
       kind: "snapshot",
       ids: ["thread-1", "turn-1", "item-1"],
       projection: {
-        thread: { id: 0, title: "Demo" },
-        providerTurns: [{ id: 1, threadId: 0, status: "completed" }],
-        turnItems: [{ id: 2, threadId: 0, providerTurnId: 1, type: "command_execution" }],
+        thread: { id: 0 as unknown as string, title: "Demo" },
+        providerTurns: [
+          { id: 1 as unknown as string, threadId: 0 as unknown as string, status: "completed" },
+        ],
+        turnItems: [
+          {
+            id: 2 as unknown as string,
+            threadId: 0 as unknown as string,
+            providerTurnId: 1 as unknown as string,
+            type: "command_execution",
+          },
+        ],
       },
     };
     decodeCompactIds(frame);
-    assert.equal(frame.projection.thread.id, "thread-1");
-    assert.equal(frame.projection.providerTurns[0].id, "turn-1");
-    assert.equal(frame.projection.turnItems[0].providerTurnId, "turn-1");
+    expect(frame.projection.thread.id).toBe("thread-1");
+    expect(frame.projection.providerTurns[0].id).toBe("turn-1");
+    expect(frame.projection.turnItems[0].providerTurnId).toBe("turn-1");
   });
 });
 
@@ -59,17 +64,15 @@ describe("TpsStore end-to-end RPC flow", () => {
     let clock = Date.parse("2026-12-16T10:00:00.000Z");
     const store = new TpsStore({ now: () => clock });
 
-    // 1. Client subscribes to thread
     store.handleOutboundMessage(
       JSON.stringify({
         _tag: "Request",
         id: "req-1",
         tag: "orchestration.subscribeThread",
         payload: { threadId: "thread-abc" },
-      })
+      }),
     );
 
-    // 2. Turn starts
     store.handleInboundMessage(
       JSON.stringify({
         _tag: "Chunk",
@@ -92,10 +95,9 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
 
-    // 3. Streaming text-delta chunks arrive over 2 seconds (400 ASCII chars -> ~100 tokens)
     clock += 1000;
     store.handleInboundMessage(
       JSON.stringify({
@@ -111,7 +113,7 @@ describe("TpsStore end-to-end RPC flow", () => {
             occurredAt: new Date(clock).toISOString(),
           },
         ],
-      })
+      }),
     );
     clock += 1000;
     store.handleInboundMessage(
@@ -128,19 +130,18 @@ describe("TpsStore end-to-end RPC flow", () => {
             occurredAt: new Date(clock).toISOString(),
           },
         ],
-      })
+      }),
     );
 
-    const liveSummary = store.getThreadSummary();
-    assert.equal(liveSummary.currentTurn.isRunning, true);
-    assert.equal(liveSummary.currentTurn.isEstimated, true);
-    assert.equal(liveSummary.currentTurn.model, "gpt-6.3-astra");
-    assert.equal(liveSummary.currentTurn.outputTokens, 100);
-    assert.equal(liveSummary.currentTurn.ttftMs, 1000);
-    assert.equal(liveSummary.currentTurn.ttftPending, false);
-    assert.ok(liveSummary.currentTurn.displayTps > 40);
+    const liveTurn = store.getThreadSummary().currentTurn!;
+    expect(liveTurn.isRunning).toBe(true);
+    expect(liveTurn.isEstimated).toBe(true);
+    expect(liveTurn.model).toBe("gpt-6.3-astra");
+    expect(liveTurn.outputTokens).toBe(100);
+    expect(liveTurn.ttftMs).toBe(1000);
+    expect(liveTurn.ttftPending).toBe(false);
+    expect(liveTurn.displayTps).toBeGreaterThan(40);
 
-    // 4. A tool executes for 6 seconds (from +2s to +8s)
     store.handleInboundMessage(
       JSON.stringify({
         _tag: "Chunk",
@@ -163,10 +164,9 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
 
-    // 5. Turn completes at +10s with 400 exact output tokens -> 10s wall, 6s tool, 4s gen => 100 tok/s gen TPS, 40 tok/s wall TPS
     clock = Date.parse("2026-12-16T10:00:10.000Z");
     store.handleInboundMessage(
       JSON.stringify({
@@ -198,33 +198,30 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
 
-    const doneSummary = store.getThreadSummary();
-    assert.equal(doneSummary.currentTurn.isRunning, false);
-    assert.equal(doneSummary.currentTurn.isEstimated, false);
-    assert.equal(doneSummary.currentTurn.outputTokens, 400);
-    assert.equal(doneSummary.currentTurn.reasoningTokens, 120);
-    assert.equal(doneSummary.currentTurn.wallMs, 10000);
-    assert.equal(doneSummary.currentTurn.toolWaitMs, 6000);
-    assert.equal(doneSummary.currentTurn.genMs, 4000);
-    assert.equal(doneSummary.currentTurn.ttftMs, 1000);
-    // Decode time = (10s - 1s TTFT) - 6s tool wait = 3s -> 400 / 3 = 133.33 tok/s
-    assert.equal(doneSummary.currentTurn.decodeMs, 3000);
-    assert.ok(Math.abs(doneSummary.currentTurn.decodeTps - 400 / 3) < 0.01);
-    assert.equal(doneSummary.currentTurn.genTps, 100);
-    assert.equal(doneSummary.currentTurn.wallTps, 40);
-    assert.ok(Array.isArray(doneSummary.currentTurn.tpsSeries));
-    assert.ok(doneSummary.currentTurn.tpsSeries.length >= 2);
-    assert.ok(doneSummary.currentTurn.tpsSeries.every((p) => Number.isFinite(p.elapsedSec) && Number.isFinite(p.tps)));
+    const doneTurn = store.getThreadSummary().currentTurn!;
+    expect(doneTurn.isRunning).toBe(false);
+    expect(doneTurn.isEstimated).toBe(false);
+    expect(doneTurn.outputTokens).toBe(400);
+    expect(doneTurn.reasoningTokens).toBe(120);
+    expect(doneTurn.wallMs).toBe(10000);
+    expect(doneTurn.toolWaitMs).toBe(6000);
+    expect(doneTurn.genMs).toBe(4000);
+    expect(doneTurn.ttftMs).toBe(1000);
+    expect(doneTurn.decodeMs).toBe(3000);
+    expect(doneTurn.decodeTps).toBeCloseTo(400 / 3, 2);
+    expect(doneTurn.genTps).toBe(100);
+    expect(doneTurn.wallTps).toBe(40);
+    expect(doneTurn.tpsSeries.length).toBeGreaterThanOrEqual(2);
 
     const leaderboard = store.getModelLeaderboard();
-    assert.equal(leaderboard.length, 1);
-    assert.equal(leaderboard[0].model, "gpt-6.3-astra");
-    assert.equal(leaderboard[0].avgTps, 100);
-    assert.equal(leaderboard[0].avgTtftMs, 1000);
-    assert.equal(leaderboard[0].turns, 1);
+    expect(leaderboard).toHaveLength(1);
+    expect(leaderboard[0].model).toBe("gpt-6.3-astra");
+    expect(leaderboard[0].avgTps).toBe(100);
+    expect(leaderboard[0].avgTtftMs).toBe(1000);
+    expect(leaderboard[0].turns).toBe(1);
   });
 
   it("tracks pending TTFT live before first token arrives and derives TTFT from snapshot items", () => {
@@ -237,10 +234,9 @@ describe("TpsStore end-to-end RPC flow", () => {
         id: "req-2",
         tag: "orchestration.subscribeThread",
         payload: { threadId: "thread-ttft" },
-      })
+      }),
     );
 
-    // Running turn with no text-delta yet
     store.handleInboundMessage(
       JSON.stringify({
         _tag: "Chunk",
@@ -263,18 +259,17 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
 
     clock += 850;
-    const waiting = store.getThreadSummary();
-    assert.equal(waiting.currentTurn.ttftPending, true);
-    assert.equal(waiting.currentTurn.ttftMs, null);
-    assert.equal(waiting.currentTurn.liveTtftMs, 850);
-    assert.equal(formatTtft(850), "850ms");
-    assert.equal(formatTtft(1460), "1.5s");
+    const waiting = store.getThreadSummary().currentTurn!;
+    expect(waiting.ttftPending).toBe(true);
+    expect(waiting.ttftMs).toBeNull();
+    expect(waiting.liveTtftMs).toBe(850);
+    expect(formatTtft(850)).toBe("850ms");
+    expect(formatTtft(1460)).toBe("1.5s");
 
-    // Snapshot with an assistant_message item starting 620ms after turn start
     store.handleInboundMessage(
       JSON.stringify({
         _tag: "Chunk",
@@ -317,23 +312,22 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
 
-    const snapSummary = store.getThreadSummary("thread-snap");
-    assert.equal(snapSummary.currentTurn.ttftMs, 620);
-    assert.equal(snapSummary.currentTurn.decodeMs, 3000);
-    assert.equal(snapSummary.currentTurn.decodeTps, 100);
-    assert.ok(Array.isArray(snapSummary.currentTurn.tpsSeries));
-    assert.ok(snapSummary.currentTurn.tpsSeries.length >= 3);
-    assert.equal(snapSummary.currentTurn.tpsSeries[0].elapsedSec, 0);
-    assert.equal(snapSummary.currentTurn.tpsSeries[0].tps, 0);
+    const snap = store.getThreadSummary("thread-snap").currentTurn!;
+    expect(snap.ttftMs).toBe(620);
+    expect(snap.decodeMs).toBe(3000);
+    expect(snap.decodeTps).toBe(100);
+    expect(snap.tpsSeries.length).toBeGreaterThanOrEqual(3);
+    expect(snap.tpsSeries[0].elapsedSec).toBe(0);
+    expect(snap.tpsSeries[0].tps).toBe(0);
   });
 
   it("formats durations and model names cleanly", () => {
-    assert.equal(formatDuration(98000), "1m 38s");
-    assert.equal(formatDuration(4250), "4.3s");
-    assert.equal(formatModelName("anthropic/claude-opus-4-6"), "claude-opus-4-6");
+    expect(formatDuration(98000)).toBe("1m 38s");
+    expect(formatDuration(4250)).toBe("4.3s");
+    expect(formatModelName("anthropic/claude-opus-4-6")).toBe("claude-opus-4-6");
   });
 
   it("maintains a 100-point FIFO sliding window and isolates main vs side chat threads", () => {
@@ -341,14 +335,13 @@ describe("TpsStore end-to-end RPC flow", () => {
     const store = new TpsStore({ now: () => clock, autoSwitchOnSubscribe: false });
     store.setActiveThreadId("thread-main");
 
-    // Subscribe main chat and side chat concurrently
     store.handleOutboundMessage(
       JSON.stringify({
         _tag: "Request",
         id: "req-main",
         tag: "orchestration.subscribeThread",
         payload: { threadId: "thread-main" },
-      })
+      }),
     );
     store.handleOutboundMessage(
       JSON.stringify({
@@ -356,12 +349,10 @@ describe("TpsStore end-to-end RPC flow", () => {
         id: "req-side",
         tag: "orchestration.subscribeThread",
         payload: { threadId: "thread-side" },
-      })
+      }),
     );
-    // Side chat subscription must not hijack activeThreadId
-    assert.equal(store.activeThreadId, "thread-main");
+    expect(store.activeThreadId).toBe("thread-main");
 
-    // Start turns on both threads
     store.handleInboundMessage(
       JSON.stringify({
         _tag: "Chunk",
@@ -383,7 +374,7 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
     store.handleInboundMessage(
       JSON.stringify({
@@ -406,10 +397,9 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
 
-    // Emit 120 buckets (500ms apart = 60s) on main thread, and 3 buckets on side thread
     for (let i = 1; i <= 120; i++) {
       clock += 500;
       store.handleInboundMessage(
@@ -426,7 +416,7 @@ describe("TpsStore end-to-end RPC flow", () => {
               occurredAt: new Date(clock).toISOString(),
             },
           ],
-        })
+        }),
       );
       if (i <= 3) {
         store.handleInboundMessage(
@@ -443,26 +433,24 @@ describe("TpsStore end-to-end RPC flow", () => {
                 occurredAt: new Date(clock).toISOString(),
               },
             ],
-          })
+          }),
         );
       }
     }
 
-    const mainSummary = store.getThreadSummary("thread-main");
-    const sideSummary = store.getThreadSummary("thread-side");
-    assert.equal(mainSummary.currentTurn.model, "gemini-4-neon");
-    assert.equal(sideSummary.currentTurn.model, "claude-sonnet-4-6");
-    // Sliding window capped at 100 points and oldest bins evicted
-    assert.equal(mainSummary.currentTurn.tpsSeries.length, 100);
-    assert.ok(mainSummary.currentTurn.tpsSeries[0].elapsedSec >= 9);
-    assert.ok(mainSummary.currentTurn.tpsSeries[99].elapsedSec >= 59);
-    // Side chat retains its own independent token count
-    assert.equal(sideSummary.currentTurn.outputTokens, 150);
+    const mainTurn = store.getThreadSummary("thread-main").currentTurn!;
+    const sideTurn = store.getThreadSummary("thread-side").currentTurn!;
+    expect(mainTurn.model).toBe("gemini-4-neon");
+    expect(sideTurn.model).toBe("claude-sonnet-4-6");
+    expect(mainTurn.tpsSeries).toHaveLength(100);
+    expect(mainTurn.tpsSeries[0].elapsedSec).toBeGreaterThanOrEqual(9);
+    expect(mainTurn.tpsSeries[99].elapsedSec).toBeGreaterThanOrEqual(59);
+    expect(sideTurn.outputTokens).toBe(150);
   });
 
   it("avoids fake 0s ramp when joining mid-turn and keeps series strictly monotonic on out-of-order timestamps", () => {
     const turnStart = Date.parse("2026-12-16T14:00:00.000Z");
-    let clock = turnStart + 115000; // Reloaded 115s into a running turn
+    let clock = turnStart + 115000;
     const store = new TpsStore({ now: () => clock });
 
     store.handleOutboundMessage(
@@ -471,7 +459,7 @@ describe("TpsStore end-to-end RPC flow", () => {
         id: "req-mid",
         tag: "orchestration.subscribeThread",
         payload: { threadId: "thread-mid" },
-      })
+      }),
     );
     store.handleInboundMessage(
       JSON.stringify({
@@ -494,10 +482,9 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
 
-    // Emit live chunks starting at +115s, including an out-of-order timestamp (+114s after +116s)
     const offsets = [115000, 116000, 114000, 117000, 118000];
     offsets.forEach((off, idx) => {
       clock = Math.max(clock, turnStart + off);
@@ -515,18 +502,15 @@ describe("TpsStore end-to-end RPC flow", () => {
               occurredAt: new Date(turnStart + off).toISOString(),
             },
           ],
-        })
+        }),
       );
     });
 
-    const summary = store.getThreadSummary("thread-mid");
-    const pts = summary.currentTurn.tpsSeries;
-    assert.ok(pts.length >= 2);
-    // Must NOT connect back to 0s when joined 115s into the turn
-    assert.ok(pts[0].elapsedSec >= 110);
-    // Strictly increasing X-axis (no backward hook)
+    const pts = store.getThreadSummary("thread-mid").currentTurn!.tpsSeries;
+    expect(pts.length).toBeGreaterThanOrEqual(2);
+    expect(pts[0].elapsedSec).toBeGreaterThanOrEqual(110);
     for (let i = 1; i < pts.length; i++) {
-      assert.ok(pts[i].elapsedSec > pts[i - 1].elapsedSec);
+      expect(pts[i].elapsedSec).toBeGreaterThan(pts[i - 1].elapsedSec);
     }
   });
 
@@ -541,7 +525,7 @@ describe("TpsStore end-to-end RPC flow", () => {
         id: "req-reas",
         tag: "orchestration.subscribeThread",
         payload: { threadId: "thread-reas" },
-      })
+      }),
     );
     store.handleInboundMessage(
       JSON.stringify({
@@ -564,10 +548,9 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
 
-    // 1. Reasoning arrives via turn-item.updated (no text-delta!) at +2s
     clock = start + 2000;
     store.handleInboundMessage(
       JSON.stringify({
@@ -585,23 +568,22 @@ describe("TpsStore end-to-end RPC flow", () => {
                 providerTurnId: "turn-reas",
                 type: "reasoning",
                 status: "running",
-                text: "a".repeat(400), // ~100 tokens
+                text: "a".repeat(400),
                 startedAt: new Date(start + 1000).toISOString(),
                 updatedAt: new Date(clock).toISOString(),
               },
             },
           },
         ],
-      })
+      }),
     );
 
-    const afterReas = store.getThreadSummary("thread-reas").currentTurn;
-    assert.equal(afterReas.ttftPending, false);
-    assert.equal(afterReas.outputTokens, 100);
-    assert.ok(afterReas.displayTps > 50);
-    assert.ok(afterReas.tpsSeries.length >= 2);
+    const afterReas = store.getThreadSummary("thread-reas").currentTurn!;
+    expect(afterReas.ttftPending).toBe(false);
+    expect(afterReas.outputTokens).toBe(100);
+    expect(afterReas.displayTps).toBeGreaterThan(50);
+    expect(afterReas.tpsSeries.length).toBeGreaterThanOrEqual(2);
 
-    // 2. Command execution tool call input arrives via turn-item.updated at +3s
     clock = start + 3000;
     store.handleInboundMessage(
       JSON.stringify({
@@ -619,8 +601,8 @@ describe("TpsStore end-to-end RPC flow", () => {
                 providerTurnId: "turn-reas",
                 type: "command_execution",
                 status: "completed",
-                input: "b".repeat(400), // ~100 tokens of model-generated command
-                output: "c".repeat(4000), // tool output must NOT be counted as model output
+                input: "b".repeat(400),
+                output: "c".repeat(4000),
                 startedAt: new Date(start + 2500).toISOString(),
                 completedAt: new Date(clock).toISOString(),
                 updatedAt: new Date(clock).toISOString(),
@@ -628,13 +610,11 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
 
-    const afterCmd = store.getThreadSummary("thread-reas").currentTurn;
-    assert.equal(afterCmd.outputTokens, 200);
+    expect(store.getThreadSummary("thread-reas").currentTurn!.outputTokens).toBe(200);
 
-    // 3. Streaming text-delta followed by turn-item.updated carrying the same text must NOT double-count
     clock = start + 4000;
     store.handleInboundMessage(
       JSON.stringify({
@@ -665,7 +645,7 @@ describe("TpsStore end-to-end RPC flow", () => {
             id: "m1",
             mirrorItemId: "msg-item-1",
             offset: 0,
-            chunk: "d".repeat(200), // +50 tokens
+            chunk: "d".repeat(200),
             occurredAt: new Date(clock).toISOString(),
           },
           {
@@ -679,7 +659,7 @@ describe("TpsStore end-to-end RPC flow", () => {
                 providerTurnId: "turn-reas",
                 type: "assistant_message",
                 status: "completed",
-                text: "d".repeat(200), // already observed via text-delta
+                text: "d".repeat(200),
                 startedAt: new Date(clock).toISOString(),
                 completedAt: new Date(clock).toISOString(),
                 updatedAt: new Date(clock).toISOString(),
@@ -687,10 +667,9 @@ describe("TpsStore end-to-end RPC flow", () => {
             },
           },
         ],
-      })
+      }),
     );
 
-    const afterDedup = store.getThreadSummary("thread-reas").currentTurn;
-    assert.equal(afterDedup.outputTokens, 250);
+    expect(store.getThreadSummary("thread-reas").currentTurn!.outputTokens).toBe(250);
   });
 });

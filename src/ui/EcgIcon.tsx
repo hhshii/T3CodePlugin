@@ -1,4 +1,10 @@
-import React from "react";
+export type EcgState = "idle" | "live" | "tool";
+
+export interface EcgIconProps {
+  state?: EcgState;
+  size?: number;
+  className?: string;
+}
 
 const ECG_PATH = "M2 12h4l3-9 6 18 3-9h4";
 
@@ -8,7 +14,7 @@ const ECG_PATH = "M2 12h4l3-9 6 18 3-9h4";
  * - "live": emerald green with a continuous left-to-right ECG heartbeat sweep
  * - "tool": amber static trace while waiting on tool execution
  */
-export function EcgIcon({ state = "idle", size = 14, className = "" }) {
+export function EcgIcon({ state = "idle", size = 14, className = "" }: EcgIconProps) {
   const isLive = state === "live";
   return (
     <svg
@@ -23,8 +29,8 @@ export function EcgIcon({ state = "idle", size = 14, className = "" }) {
       className={`t3p-ecg is-${state}${className ? ` ${className}` : ""}`}
       aria-hidden="true"
     >
-      <path d={ECG_PATH} pathLength="100" className="t3p-ecg-track" />
-      {isLive && <path d={ECG_PATH} pathLength="100" className="t3p-ecg-pulse" />}
+      <path d={ECG_PATH} pathLength={100} className="t3p-ecg-track" />
+      {isLive && <path d={ECG_PATH} pathLength={100} className="t3p-ecg-pulse" />}
     </svg>
   );
 }

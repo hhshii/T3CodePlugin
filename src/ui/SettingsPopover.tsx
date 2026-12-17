@@ -1,7 +1,33 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { Settings2, Trash2 } from "lucide-react";
-import { LOCALE_OPTIONS } from "./i18n.js";
+import type {
+  HudMode,
+  LocalePreference,
+  ModelLeaderboardEntry,
+  TranslatorFn,
+} from "../core/types.ts";
+import { LOCALE_OPTIONS } from "./i18n.ts";
+import type { MessageKey } from "./i18n.ts";
+
+export interface SettingsPopoverProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  trigger?: ReactNode;
+  side?: "top" | "right" | "bottom" | "left";
+  align?: "start" | "center" | "end";
+  hudMode: HudMode;
+  onSelectHudMode: (mode: HudMode) => void;
+  localePref: LocalePreference;
+  detectedLocale: string;
+  onSelectLocale: (pref: LocalePreference) => void;
+  leaderboard: ModelLeaderboardEntry[];
+  onClearHistory: () => void;
+  t: TranslatorFn<MessageKey>;
+  formatTps: (tps: number) => string;
+  formatTtft: (ms: number | null | undefined) => string;
+}
 
 export function SettingsPopover({
   open,
@@ -19,11 +45,10 @@ export function SettingsPopover({
   t,
   formatTps,
   formatTtft,
-}) {
-  const [draftMode, setDraftMode] = useState(hudMode);
-  const [draftLocale, setDraftLocale] = useState(localePref);
+}: SettingsPopoverProps) {
+  const [draftMode, setDraftMode] = useState<HudMode>(hudMode);
+  const [draftLocale, setDraftLocale] = useState<LocalePreference>(localePref);
 
-  // Reset draft values whenever the popover opens or external prefs change while closed
   useEffect(() => {
     if (open) {
       setDraftMode(hudMode);
@@ -40,7 +65,7 @@ export function SettingsPopover({
     if (draftMode !== hudMode) {
       onSelectHudMode(draftMode);
     }
-    onOpenChange?.(false);
+    onOpenChange(false);
   };
 
   return (
@@ -81,7 +106,7 @@ export function SettingsPopover({
               id="t3p-mode-select"
               className="t3p-select"
               value={draftMode}
-              onChange={(e) => setDraftMode(e.target.value)}
+              onChange={(e) => setDraftMode(e.target.value as HudMode)}
             >
               <option value="thread-details">{t("modeThreadDetails")}</option>
               <option value="model-inline">{t("modeModelInline")}</option>
@@ -96,7 +121,7 @@ export function SettingsPopover({
               id="t3p-locale-select"
               className="t3p-select"
               value={draftLocale}
-              onChange={(e) => setDraftLocale(e.target.value)}
+              onChange={(e) => setDraftLocale(e.target.value as LocalePreference)}
             >
               {LOCALE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -136,9 +161,7 @@ export function SettingsPopover({
                           : t("turnsMetaNoTtft", { turns: item.turns })}
                       </span>
                     </div>
-                    <span className="t3p-history-tps t3p-mono">
-                      {formatTps(item.avgTps)} tok/s
-                    </span>
+                    <span className="t3p-history-tps t3p-mono">{formatTps(item.avgTps)} tok/s</span>
                   </div>
                 ))}
               </div>

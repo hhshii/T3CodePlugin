@@ -1,11 +1,47 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEvent } from "react";
+import type { TpsSeriesPoint, TranslatorFn } from "../core/types.ts";
+import type { MessageKey } from "./i18n.ts";
+
+interface ChartCoord {
+  x: number;
+  y: number;
+  point: TpsSeriesPoint;
+}
+
+interface ChartGeometry {
+  coords: ChartCoord[];
+  linePath: string;
+  areaPath: string;
+  avgY: number | null;
+  peakY: number;
+  minSec: number;
+  maxSec: number;
+  peakTps: number;
+  baselineY: number;
+}
+
+export interface TpsCurveChartProps {
+  series: TpsSeriesPoint[];
+  avgTps: number;
+  isRunning: boolean;
+  t: TranslatorFn<MessageKey>;
+  formatTps: (tps: number) => string;
+  formatTokens: (count: number) => string;
+  onHoverPoint?: (point: TpsSeriesPoint | null) => void;
+}
 
 /**
- * Builds a silky smooth Catmull-Rom cubic Bezier curve clamped softly to
- * [minY, maxY] so it always reads as a fluid curve (never sharp corners)
- * while never overshooting below the baseline.
+ * Builds a silky smooth Catmull-Rom cubic Bezier curve clamped to
+ * [p1.x, p2.x] horizontally and [minY, maxY] vertically so it always reads
+ * as a fluid curve without ever overshooting or hooking backwards.
  */
-function buildSmoothCurvePath(coords, minY, maxY, tension = 0.22) {
+function buildSmoothCurvePath(
+  coords: ChartCoord[],
+  minY: number,
+  maxY: number,
+  tension = 0.22,
+): string {
   const n = coords.length;
   if (n === 0) return "";
   if (n === 1) return `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
@@ -16,7 +52,7 @@ function buildSmoothCurvePath(coords, minY, maxY, tension = 0.22) {
     return `M ${p0.x.toFixed(2)} ${p0.y.toFixed(2)} C ${(p0.x + dx).toFixed(2)} ${p0.y.toFixed(2)}, ${(p1.x - dx).toFixed(2)} ${p1.y.toFixed(2)}, ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`;
   }
 
-  const clampY = (y) => Math.max(minY, Math.min(maxY, y));
+  const clampY = (y: number): number => Math.max(minY, Math.min(maxY, y));
   let d = `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
 
   for (let i = 0; i < n - 1; i++) {
@@ -38,7 +74,7 @@ function buildSmoothCurvePath(coords, minY, maxY, tension = 0.22) {
   return d;
 }
 
-function formatSec(sec) {
+function formatSec(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0s";
   if (sec < 60) return `${sec.toFixed(1)}s`;
   const m = Math.floor(sec / 60);
@@ -54,9 +90,9 @@ export function TpsCurveChart({
   formatTps,
   formatTokens,
   onHoverPoint,
-}) {
-  const wrapRef = useRef(null);
-  const [hoverIdx, setHoverIdx] = useState(null);
+}: TpsCurveChartProps) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [plotCanvasWidth, setPlotCanvasWidth] = useState(196);
 
   useEffect(() => {
@@ -80,10 +116,9 @@ export function TpsCurveChart({
   const plotW = Math.max(20, width - padX * 2);
   const plotH = height - padTop - padBottom;
 
-  const chart = useMemo(() => {
+  const chart = useMemo<ChartGeometry | null>(() => {
     if (!Array.isArray(series) || series.length === 0) return null;
 
-    // Preserve true peak across raw series for Y-axis peak label (no redundant double-smoothing)
     let peakTps = avgTps || 0;
     for (let i = 0; i < series.length; i++) {
       if (series[i].tps > peakTps) peakTps = series[i].tps;
@@ -96,7 +131,7 @@ export function TpsCurveChart({
     const baselineY = padTop + plotH;
     const peakY = padTop + (1 - Math.max(0, Math.min(1, peakTps / yMax))) * plotH;
 
-    const coords = series.map((pt, idx) => {
+    const coords: ChartCoord[] = series.map((pt, idx) => {
       const ratioX =
         series.length === 1
           ? 0.5
@@ -116,8 +151,7 @@ export function TpsCurveChart({
     const last = coords[coords.length - 1];
     const areaPath = `${linePath} L ${last.x.toFixed(2)} ${baselineY.toFixed(2)} L ${first.x.toFixed(2)} ${baselineY.toFixed(2)} Z`;
 
-    const avgY =
-      avgTps > 0 ? padTop + (1 - Math.max(0, Math.min(1, avgTps / yMax))) * plotH : null;
+    const avgY = avgTps > 0 ? padTop + (1 - Math.max(0, Math.min(1, avgTps / yMax))) * plotH : null;
 
     return {
       coords,
@@ -130,9 +164,9 @@ export function TpsCurveChart({
       peakTps,
       baselineY,
     };
-  }, [series, avgTps, plotW]);
+  }, [series, avgTps, plotW, plotH]);
 
-  const handlePointerMove = (e) => {
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (!chart || !wrapRef.current) return;
     const rect = wrapRef.current.getBoundingClientRect();
     if (rect.width <= 0) return;

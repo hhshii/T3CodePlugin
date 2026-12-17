@@ -752,4 +752,65 @@ describe("TpsStore end-to-end RPC flow", () => {
       expect(turn.tpsSeries[i].elapsedSec).toBeGreaterThan(turn.tpsSeries[i - 1].elapsedSec);
     }
   });
+
+  it("advances the live curve right edge continuously as wall clock ticks between token bursts", () => {
+    const start = Date.parse("2026-12-16T17:00:00.000Z");
+    let clock = start + 1000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-tick",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-tick" },
+      }),
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-tick",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-tick",
+                threadId: "thread-tick",
+                ordinal: 1,
+                status: "running",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(start).toISOString(),
+              },
+            },
+          },
+          {
+            kind: "text-delta",
+            sequence: 2,
+            target: "message",
+            id: "m-tick",
+            chunk: "a".repeat(200),
+            occurredAt: new Date(clock).toISOString(),
+          },
+        ],
+      }),
+    );
+
+    const t1 = store.getThreadSummary("thread-tick").currentTurn!;
+    const endAt1s = t1.tpsSeries[t1.tpsSeries.length - 1].elapsedSec;
+    expect(endAt1s).toBeCloseTo(1.0, 1);
+
+    // Advance clock by 200ms (still inside bucket) -> curve right edge advances immediately
+    clock += 200;
+    const t2 = store.getThreadSummary("thread-tick").currentTurn!;
+    expect(t2.tpsSeries[t2.tpsSeries.length - 1].elapsedSec).toBeCloseTo(1.2, 1);
+
+    // Advance clock by another 2s (silent thinking pause) -> curve keeps scrolling rightward and decays to 0
+    clock += 2000;
+    const t3 = store.getThreadSummary("thread-tick").currentTurn!;
+    expect(t3.tpsSeries[t3.tpsSeries.length - 1].elapsedSec).toBeCloseTo(3.2, 1);
+    expect(t3.tpsSeries[t3.tpsSeries.length - 1].tps).toBe(0);
+  });
 });

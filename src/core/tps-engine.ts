@@ -489,13 +489,39 @@ function buildTpsSeries({
     }
 
     const lastBinAt = rawBins[rawBins.length - 1].atMs;
-    if (isRunning && inToolAt(endMs) && endMs - lastBinAt >= 250) {
-      points.push({
-        elapsedSec: Number(((endMs - startMs) / 1000).toFixed(2)),
-        tps: 0,
-        cumulativeTokens: Math.round(outputTokens),
-        phase: "tool",
-      });
+    const gapSinceLastBin = endMs - lastBinAt;
+    if (isRunning && gapSinceLastBin > 40) {
+      if (gapSinceLastBin <= bucketMs && points.length > 0) {
+        // Advance the active tail point smoothly with the live clock
+        points[points.length - 1] = {
+          ...points[points.length - 1],
+          elapsedSec: Number(((endMs - startMs) / 1000).toFixed(2)),
+        };
+      } else if (gapSinceLastBin > bucketMs) {
+        // Keep advancing the live oscilloscope rightward during pauses / thinking / tool calls
+        const lastTps = points.length > 0 ? points[points.length - 1].tps : 0;
+        const maxSteps = Math.min(SERIES_MAX_BINS, Math.ceil(gapSinceLastBin / bucketMs));
+        for (let step = 1; step <= maxSteps; step++) {
+          const stepAt = Math.min(endMs, lastBinAt + step * bucketMs);
+          const phase: "gen" | "tool" = inToolAt(stepAt) ? "tool" : "gen";
+          const decayedTps =
+            phase === "tool" ? 0 : step === 1 ? Number((lastTps * 0.35).toFixed(1)) : 0;
+          points.push({
+            elapsedSec: Number(((stepAt - startMs) / 1000).toFixed(2)),
+            tps: decayedTps,
+            cumulativeTokens: Math.round(outputTokens),
+            phase,
+          });
+        }
+        if (points[points.length - 1].elapsedSec < Number(((endMs - startMs) / 1000).toFixed(2))) {
+          points.push({
+            elapsedSec: Number(((endMs - startMs) / 1000).toFixed(2)),
+            tps: 0,
+            cumulativeTokens: Math.round(outputTokens),
+            phase: inToolAt(endMs) ? "tool" : "gen",
+          });
+        }
+      }
     }
 
     points.sort((a, b) => a.elapsedSec - b.elapsedSec);

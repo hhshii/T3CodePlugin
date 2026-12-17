@@ -57,7 +57,8 @@
   gap: 0;
 }
 
-.t3p-card.is-empty .t3p-card-head {
+.t3p-card.is-empty .t3p-card-head,
+.t3p-card-head.is-single-row {
   align-items: center;
 }
 

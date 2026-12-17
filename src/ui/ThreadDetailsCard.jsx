@@ -36,10 +36,10 @@ export function ThreadDetailsCard({
       : null;
 
   const subItems = [];
-  if (turn && turn.liveTtftMs !== null) {
+  if (turn && !ttftPending && turn.liveTtftMs !== null) {
     subItems.push(
       t("firstTokenLabel", {
-        ttft: `${engine.formatTtft(turn.liveTtftMs)}${ttftPending ? "…" : ""}`,
+        ttft: engine.formatTtft(turn.liveTtftMs),
       })
     );
   }
@@ -56,7 +56,7 @@ export function ThreadDetailsCard({
       className={`t3p-card${!hasCurve && !ttftPending ? " is-empty" : ""}`}
       aria-label={t("title")}
     >
-      <div className="t3p-card-head">
+      <div className={`t3p-card-head${subItems.length === 0 ? " is-single-row" : ""}`}>
         <div className="t3p-card-head-left">
           <div className="t3p-card-metric">
             <span className={`t3p-dot ${dotClass}`} aria-hidden="true" />

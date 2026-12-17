@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React from "react";
 import { Settings2 } from "lucide-react";
 import { EcgIcon } from "./EcgIcon.jsx";
 import { TpsCurveChart } from "./TpsCurveChart.jsx";
@@ -18,8 +18,6 @@ export function ThreadDetailsCard({
   t,
   engine,
 }) {
-  const [hoveredPoint, setHoveredPoint] = useState(null);
-
   const isRunning = Boolean(turn?.isRunning);
   const waitingOnTool = Boolean(turn?.waitingOnTool);
   const ttftPending = Boolean(turn?.ttftPending);
@@ -32,13 +30,8 @@ export function ThreadDetailsCard({
       ? "live"
       : "idle";
 
-  const displayNumber = hoveredPoint
-    ? hoveredPoint.phase === "tool" && hoveredPoint.tps <= 0.1
-      ? "0.0"
-      : engine.formatTps(hoveredPoint.tps)
-    : turn && !ttftPending && turn.displayTps > 0
-      ? engine.formatTps(turn.displayTps)
-      : null;
+  const displayNumber =
+    turn && !ttftPending && turn.displayTps > 0 ? engine.formatTps(turn.displayTps) : null;
 
   const subItems = [];
   if (turn && !ttftPending && turn.liveTtftMs !== null) {
@@ -130,7 +123,6 @@ export function ThreadDetailsCard({
           t={t}
           formatTps={engine.formatTps}
           formatTokens={engine.formatTokens}
-          onHoverPoint={setHoveredPoint}
         />
       )}
     </section>

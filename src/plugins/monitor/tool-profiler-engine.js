@@ -86,21 +86,24 @@
   }
 
   function decodeCompactIds(frame) {
-    if (!isPlainObject(frame) || !Array.isArray(frame.ids)) return frame;
+    if (!isPlainObject(frame) || frame.__t3IdsDecoded || !Array.isArray(frame.ids)) return frame;
     const table = frame.ids;
-    const isIdKey = (key) => key === "id" || key.endsWith("Id");
-    const isIdArrayKey = (key) => key.endsWith("Ids");
+    const tableLen = table.length;
 
     const hydrateObject = (obj) => {
       if (!isPlainObject(obj)) return;
-      for (const key of Object.keys(obj)) {
+      for (const key in obj) {
+        if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
         const val = obj[key];
-        if (typeof val === "number" && isIdKey(key) && val >= 0 && val < table.length) {
-          obj[key] = table[val];
-        } else if (Array.isArray(val) && isIdArrayKey(key)) {
+        if (typeof val === "number") {
+          if ((key === "id" || key.endsWith("Id")) && val >= 0 && val < tableLen) {
+            obj[key] = table[val];
+          }
+        } else if (Array.isArray(val) && key.endsWith("Ids")) {
           for (let i = 0; i < val.length; i++) {
-            if (typeof val[i] === "number" && val[i] >= 0 && val[i] < table.length) {
-              val[i] = table[i];
+            const idx = val[i];
+            if (typeof idx === "number" && idx >= 0 && idx < tableLen) {
+              val[i] = table[idx];
             }
           }
         } else if (key === "item" && isPlainObject(val)) {
@@ -110,16 +113,18 @@
     };
 
     const target = isPlainObject(frame.projection) ? frame.projection : frame;
-    for (const key of Object.keys(target)) {
+    for (const key in target) {
+      if (!Object.prototype.hasOwnProperty.call(target, key)) continue;
       const val = target[key];
       if (Array.isArray(val)) {
-        for (const entry of val) {
-          if (isPlainObject(entry)) hydrateObject(entry);
+        for (let i = 0; i < val.length; i++) {
+          if (isPlainObject(val[i])) hydrateObject(val[i]);
         }
       } else if (isPlainObject(val)) {
         hydrateObject(val);
       }
     }
+    frame.__t3IdsDecoded = true;
     return frame;
   }
 
@@ -414,50 +419,70 @@
     let earliestItemStart = null;
     let latestItemEnd = null;
 
-    for (const item of rawItems) {
-      const classified = classifyTurnItem(item);
-      if (!classified) continue;
+    if (rawItems) {
+      for (const item of rawItems) {
+        const classified =
+          item && item._classified !== undefined ? item._classified : classifyTurnItem(item);
+        if (!classified) continue;
 
-      const outcome = resolveItemOutcome(item);
-      const startMs = parseTimestampMs(item.startedAt) ?? parseTimestampMs(item.updatedAt);
-      if (startMs === null) continue;
+        const outcome =
+          typeof item._outcome === "string" ? item._outcome : resolveItemOutcome(item);
+        const itemStartMs =
+          typeof item.startedAtMs === "number" ? item.startedAtMs : parseTimestampMs(item.startedAt);
+        const itemUpdatedMs =
+          typeof item.updatedAtMs === "number" ? item.updatedAtMs : parseTimestampMs(item.updatedAt);
+        const startMs = itemStartMs ?? itemUpdatedMs;
+        if (startMs === null) continue;
 
-      const endMs =
-        outcome === "declined"
-          ? startMs
-          : parseTimestampMs(item.completedAt) ??
-            (outcome === "running" ? Math.max(nowMs, startMs) : parseTimestampMs(item.updatedAt) ?? startMs);
+        const itemCompletedMs =
+          typeof item.completedAtMs === "number"
+            ? item.completedAtMs
+            : parseTimestampMs(item.completedAt);
+        const endMs =
+          outcome === "declined"
+            ? startMs
+            : itemCompletedMs ??
+              (outcome === "running" ? Math.max(nowMs, startMs) : itemUpdatedMs ?? startMs);
 
-      const safeEndMs = Math.max(startMs, endMs);
-      if (earliestItemStart === null || startMs < earliestItemStart) earliestItemStart = startMs;
-      if (latestItemEnd === null || safeEndMs > latestItemEnd) latestItemEnd = safeEndMs;
+        const safeEndMs = Math.max(startMs, endMs);
+        if (earliestItemStart === null || startMs < earliestItemStart) earliestItemStart = startMs;
+        if (latestItemEnd === null || safeEndMs > latestItemEnd) latestItemEnd = safeEndMs;
 
-      parsedItems.push({
-        id: item.id,
-        ordinal: item.ordinal ?? 0,
-        turnId: turn.id,
-        threadId: turn.threadId,
-        type: item.type,
-        kind: classified.kind,
-        category: classified.category,
-        toolKey: classified.toolKey,
-        detail: classified.detail,
-        outcome,
-        exitCode: typeof item.exitCode === "number" ? item.exitCode : null,
-        startedAtMs: startMs,
-        completedAtMs: outcome === "running" ? null : safeEndMs,
-        endMs: safeEndMs,
-        durationMs: outcome === "declined" ? 0 : Math.max(0, safeEndMs - startMs),
-      });
+        parsedItems.push({
+          id: item.id,
+          ordinal: item.ordinal ?? 0,
+          turnId: turn.id,
+          threadId: turn.threadId,
+          type: item.type,
+          kind: classified.kind,
+          category: classified.category,
+          toolKey: classified.toolKey,
+          detail: classified.detail,
+          outcome,
+          exitCode: typeof item.exitCode === "number" ? item.exitCode : null,
+          startedAtMs: startMs,
+          completedAtMs: outcome === "running" ? null : safeEndMs,
+          endMs: safeEndMs,
+          durationMs: outcome === "declined" ? 0 : Math.max(0, safeEndMs - startMs),
+        });
+      }
     }
 
     const startMs =
-      parseTimestampMs(turn.startedAt) ?? turn.firstSeenAtMs ?? earliestItemStart ?? nowMs;
+      (typeof turn.startedAtMs === "number" ? turn.startedAtMs : parseTimestampMs(turn.startedAt)) ??
+      turn.firstSeenAtMs ??
+      earliestItemStart ??
+      nowMs;
     const endMs = isRunning
       ? Math.max(nowMs, startMs, latestItemEnd ?? startMs)
       : Math.max(
           startMs,
-          parseTimestampMs(turn.completedAt) ?? latestItemEnd ?? turn.lastUpdatedAtMs ?? startMs
+          (typeof turn.completedAtMs === "number"
+            ? turn.completedAtMs
+            : parseTimestampMs(turn.completedAt)) ??
+            latestItemEnd ??
+            turn.lastUpdatedAtMs ??
+            startMs
         );
     const wallMs = Math.max(0, endMs - startMs);
 
@@ -574,6 +599,11 @@
       this.listeners = new Set();
       this.history = [];
       this.recordedItemIds = new Set();
+      this.historyVersion = 0;
+      this._cachedHistoryAnalysis = null;
+      this._cachedHistoryAnalysisVersion = -1;
+      this._batchDepth = 0;
+      this._historyDirty = false;
 
       this._loadHistory();
     }
@@ -612,6 +642,11 @@
 
     _saveHistory() {
       if (!this.storage) return;
+      if (this._batchDepth > 0) {
+        this._historyDirty = true;
+        return;
+      }
+      this._historyDirty = false;
       try {
         this.storage.setItem(STORAGE_KEY, JSON.stringify(this.history.slice(-MAX_HISTORY_ITEMS)));
       } catch {
@@ -619,11 +654,35 @@
       }
     }
 
+    _flushBatch() {
+      if (this._batchDepth === 0 && this._historyDirty) {
+        this._saveHistory();
+      }
+    }
+
     clearHistory() {
       this.history = [];
       this.recordedItemIds.clear();
+      this.historyVersion += 1;
+      this._cachedHistoryAnalysis = null;
       this._saveHistory();
       this._emit();
+    }
+
+    getHistoryVersion() {
+      return this.historyVersion;
+    }
+
+    getThreadVersion(threadId = this.activeThreadId) {
+      const targetId = threadId || this.activeThreadId;
+      const state = targetId ? this.threads.get(targetId) : null;
+      return state ? state.version : 0;
+    }
+
+    hasActiveActivity(threadId = this.activeThreadId) {
+      const targetId = threadId || this.activeThreadId;
+      const state = targetId ? this.threads.get(targetId) : null;
+      return Boolean(state && (state.runningTurnIds.size > 0 || state.activeItemIds.size > 0));
     }
 
     setActiveThreadId(threadId) {
@@ -639,7 +698,19 @@
           threadId,
           title: "",
           turns: new Map(),
+          sortedTurnsCache: null,
+          turnsOrderDirty: true,
           items: new Map(),
+          itemsByTurn: new Map(),
+          runningTurnIds: new Set(),
+          activeItemIds: new Set(),
+          version: 0,
+          toolDataVersion: 0,
+          cachedThreadAgg: null,
+          cachedThreadAggVersion: -1,
+          cachedAnalysis: null,
+          cachedAnalysisVersion: -1,
+          cachedAnalysisNowMs: -1,
           lastUpdatedAtMs: this.now(),
         };
         this.threads.set(threadId, state);
@@ -659,20 +730,46 @@
           status: rawTurn.status || "running",
           model: rawTurn.model || null,
           startedAt: rawTurn.startedAt || null,
+          startedAtMs: parseTimestampMs(rawTurn.startedAt),
           completedAt: rawTurn.completedAt || null,
+          completedAtMs: parseTimestampMs(rawTurn.completedAt),
           firstSeenAtMs: nowMs,
           lastUpdatedAtMs: nowMs,
+          version: 0,
+          cachedAnalysis: null,
+          cachedAnalysisVersion: -1,
         };
         threadState.turns.set(rawTurn.id, existing);
+        threadState.turnsOrderDirty = true;
       }
 
-      if (typeof rawTurn.ordinal === "number") existing.ordinal = rawTurn.ordinal;
+      if (typeof rawTurn.ordinal === "number" && rawTurn.ordinal !== existing.ordinal) {
+        existing.ordinal = rawTurn.ordinal;
+        threadState.turnsOrderDirty = true;
+      }
       if (rawTurn.status) existing.status = rawTurn.status;
       if (rawTurn.model) existing.model = rawTurn.model;
-      if (rawTurn.startedAt) existing.startedAt = rawTurn.startedAt;
-      if (rawTurn.completedAt) existing.completedAt = rawTurn.completedAt;
+      if (rawTurn.startedAt && rawTurn.startedAt !== existing.startedAt) {
+        existing.startedAt = rawTurn.startedAt;
+        existing.startedAtMs = parseTimestampMs(rawTurn.startedAt);
+      }
+      if (rawTurn.completedAt && rawTurn.completedAt !== existing.completedAt) {
+        existing.completedAt = rawTurn.completedAt;
+        existing.completedAtMs = parseTimestampMs(rawTurn.completedAt);
+      }
+
+      if (existing.status === "running" || existing.status === "pending") {
+        threadState.runningTurnIds.add(existing.id);
+      } else {
+        threadState.runningTurnIds.delete(existing.id);
+      }
+
       existing.lastUpdatedAtMs = nowMs;
+      existing.version += 1;
+      existing.cachedAnalysis = null;
       threadState.lastUpdatedAtMs = nowMs;
+      threadState.version += 1;
+      threadState.toolDataVersion += 1;
     }
 
     _upsertItem(threadState, rawItem) {
@@ -680,60 +777,125 @@
       const item = isPlainObject(rawItem.item) ? rawItem.item : rawItem;
       if (!item.id) return;
 
-      const existing = threadState.items.get(item.id) || {};
+      const existing = threadState.items.get(item.id);
+      const prevTurnId = existing ? existing.providerTurnId : null;
+
+      const startedAt = item.startedAt || (existing ? existing.startedAt : null) || null;
+      const completedAt = item.completedAt || (existing ? existing.completedAt : null) || null;
+      const updatedAt = item.updatedAt || (existing ? existing.updatedAt : null) || null;
+
       const merged = {
-        ...existing,
+        ...(existing || {}),
         ...item,
         id: item.id,
-        type: item.type || existing.type || null,
-        status: item.status || existing.status || null,
-        providerTurnId: item.providerTurnId || existing.providerTurnId || null,
-        ordinal: typeof item.ordinal === "number" ? item.ordinal : existing.ordinal ?? 0,
-        startedAt: item.startedAt || existing.startedAt || null,
-        completedAt: item.completedAt || existing.completedAt || null,
-        updatedAt: item.updatedAt || existing.updatedAt || null,
+        type: item.type || (existing ? existing.type : null) || null,
+        status: item.status || (existing ? existing.status : null) || null,
+        providerTurnId: item.providerTurnId || prevTurnId || null,
+        ordinal: typeof item.ordinal === "number" ? item.ordinal : (existing ? existing.ordinal : 0) ?? 0,
+        startedAt,
+        startedAtMs:
+          existing && existing.startedAt === startedAt
+            ? existing.startedAtMs
+            : parseTimestampMs(startedAt),
+        completedAt,
+        completedAtMs:
+          existing && existing.completedAt === completedAt
+            ? existing.completedAtMs
+            : parseTimestampMs(completedAt),
+        updatedAt,
+        updatedAtMs:
+          existing && existing.updatedAt === updatedAt
+            ? existing.updatedAtMs
+            : parseTimestampMs(updatedAt),
       };
+      const classified = classifyTurnItem(merged);
+      const outcome = resolveItemOutcome(merged);
+      merged._classified = classified;
+      merged._outcome = outcome;
+
       threadState.items.set(item.id, merged);
       threadState.lastUpdatedAtMs = this.now();
+
+      if (classified && outcome === "running") {
+        threadState.activeItemIds.add(item.id);
+      } else {
+        threadState.activeItemIds.delete(item.id);
+      }
+
+      const nextTurnId = merged.providerTurnId;
+      if (prevTurnId && prevTurnId !== nextTurnId) {
+        const oldBucket = threadState.itemsByTurn.get(prevTurnId);
+        if (oldBucket) oldBucket.delete(item.id);
+        const oldTurn = threadState.turns.get(prevTurnId);
+        if (oldTurn) {
+          oldTurn.version += 1;
+          oldTurn.cachedAnalysis = null;
+        }
+      }
+      if (nextTurnId) {
+        let bucket = threadState.itemsByTurn.get(nextTurnId);
+        if (!bucket) {
+          bucket = new Map();
+          threadState.itemsByTurn.set(nextTurnId, bucket);
+        }
+        bucket.set(item.id, merged);
+        const turn = threadState.turns.get(nextTurnId);
+        if (turn) {
+          turn.version += 1;
+          turn.cachedAnalysis = null;
+        }
+      }
+      threadState.version += 1;
+      threadState.toolDataVersion += 1;
 
       // Record terminal tool calls into persistent cross-session history
       if (
         TERMINAL_STATUSES.has(merged.status) &&
-        !this.recordedItemIds.has(merged.id)
+        !this.recordedItemIds.has(merged.id) &&
+        classified &&
+        classified.kind === "tool"
       ) {
-        const classified = classifyTurnItem(merged);
-        if (classified && classified.kind === "tool") {
-          const outcome = resolveItemOutcome(merged);
-          const startMs = parseTimestampMs(merged.startedAt);
-          const endMs = parseTimestampMs(merged.completedAt) ?? parseTimestampMs(merged.updatedAt);
-          if (outcome !== "declined" && startMs !== null && endMs !== null && endMs >= startMs) {
-            this.recordedItemIds.add(merged.id);
-            this.history.push({
-              id: merged.id,
-              threadId: threadState.threadId,
-              turnId: merged.providerTurnId || null,
-              toolKey: classified.toolKey,
-              category: classified.category,
-              kind: classified.kind,
-              detail: classified.detail,
-              outcome,
-              exitCode: typeof merged.exitCode === "number" ? merged.exitCode : null,
-              durationMs: Math.max(0, endMs - startMs),
-              completedAtMs: endMs,
-            });
-            if (this.history.length > MAX_HISTORY_ITEMS) {
-              this.history = this.history.slice(-MAX_HISTORY_ITEMS);
-            }
-            this._saveHistory();
+        const startMs = merged.startedAtMs;
+        const endMs = merged.completedAtMs ?? merged.updatedAtMs;
+        if (outcome !== "declined" && startMs !== null && endMs !== null && endMs >= startMs) {
+          this.recordedItemIds.add(merged.id);
+          this.history.push({
+            id: merged.id,
+            threadId: threadState.threadId,
+            turnId: merged.providerTurnId || null,
+            toolKey: classified.toolKey,
+            category: classified.category,
+            kind: classified.kind,
+            detail: classified.detail,
+            outcome,
+            exitCode: typeof merged.exitCode === "number" ? merged.exitCode : null,
+            durationMs: Math.max(0, endMs - startMs),
+            completedAtMs: endMs,
+          });
+          if (this.history.length > MAX_HISTORY_ITEMS) {
+            this.history = this.history.slice(-MAX_HISTORY_ITEMS);
           }
+          this.historyVersion += 1;
+          this._cachedHistoryAnalysis = null;
+          this._saveHistory();
         }
       }
     }
 
     _getTurnItems(threadState, turnId) {
-      const result = [];
-      for (const item of threadState.items.values()) {
-        if (item.providerTurnId === turnId) result.push(item);
+      const bucket = threadState.itemsByTurn.get(turnId);
+      return bucket ? bucket.values() : null;
+    }
+
+    _getTurnAnalysis(threadState, turn, nowMs) {
+      const isRunning = turn.status === "running" || turn.status === "pending";
+      if (!isRunning && turn.cachedAnalysis && turn.cachedAnalysisVersion === turn.version) {
+        return turn.cachedAnalysis;
+      }
+      const result = analyzeTurnTools(turn, this._getTurnItems(threadState, turn.id), nowMs);
+      if (!isRunning && result.activeToolCount === 0 && result.activeHumanCount === 0) {
+        turn.cachedAnalysis = result;
+        turn.cachedAnalysisVersion = turn.version;
       }
       return result;
     }
@@ -792,6 +954,8 @@
 
     _ingestSubscribeFrame(threadId, frame) {
       if (!isPlainObject(frame)) return false;
+      // ToolProfiler never uses text-delta chunks; skip immediately in O(1)
+      if (frame.kind === "text-delta") return false;
       decodeCompactIds(frame);
 
       if (frame.kind === "snapshot" && isPlainObject(frame.projection)) {
@@ -805,20 +969,34 @@
     }
 
     _parseRpcMessages(raw) {
-      if (typeof raw !== "string") return [];
-      const trimmed = raw.trim();
-      if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return [];
+      if (typeof raw !== "string" || raw.length < 2) return [];
+      const first = raw.charCodeAt(0);
+      if (first !== 123 && first !== 91) {
+        const trimmed = raw.trim();
+        if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return [];
+        try {
+          const parsed = JSON.parse(trimmed);
+          return Array.isArray(parsed) ? parsed : [parsed];
+        } catch {
+          return [];
+        }
+      }
       try {
-        const parsed = JSON.parse(trimmed);
+        const parsed = JSON.parse(raw);
         return Array.isArray(parsed) ? parsed : [parsed];
       } catch {
         return [];
       }
     }
 
-    handleOutboundMessage(raw) {
-      const messages = this._parseRpcMessages(raw);
-      for (const msg of messages) {
+    handleOutboundMessage(raw, parsedMessages) {
+      const messages =
+        arguments.length >= 2
+          ? parsedMessages
+          : this._parseRpcMessages(raw);
+      if (!messages || messages.length === 0) return;
+      for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i];
         if (!isPlainObject(msg)) continue;
         if (msg._tag === "Request" && msg.id !== undefined) {
           const tag = msg.tag;
@@ -841,42 +1019,53 @@
       }
     }
 
-    handleInboundMessage(raw) {
-      const messages = this._parseRpcMessages(raw);
+    handleInboundMessage(raw, parsedMessages) {
+      const messages =
+        arguments.length >= 2
+          ? parsedMessages
+          : this._parseRpcMessages(raw);
+      if (!messages || messages.length === 0) return;
       let changed = false;
 
-      for (const msg of messages) {
-        if (!isPlainObject(msg)) continue;
-        const reqId = msg.requestId !== undefined ? String(msg.requestId) : null;
-        const threadId = reqId ? this.requestToThread.get(reqId) || null : null;
+      this._batchDepth += 1;
+      try {
+        for (let i = 0; i < messages.length; i++) {
+          const msg = messages[i];
+          if (!isPlainObject(msg)) continue;
+          const reqId = msg.requestId !== undefined ? String(msg.requestId) : null;
+          const threadId = reqId ? this.requestToThread.get(reqId) || null : null;
 
-        if (msg._tag === "Chunk" && Array.isArray(msg.values)) {
-          for (const value of msg.values) {
-            if (this._ingestSubscribeFrame(threadId, value)) {
-              changed = true;
+          if (msg._tag === "Chunk" && Array.isArray(msg.values)) {
+            const vals = msg.values;
+            for (let j = 0; j < vals.length; j++) {
+              if (this._ingestSubscribeFrame(threadId, vals[j])) {
+                changed = true;
+              }
             }
-          }
-        } else if (msg._tag === "Exit" && msg.exit?._tag === "Success") {
-          const val = msg.exit.value;
-          if (isPlainObject(val)) {
-            decodeCompactIds(val);
-            if (isPlainObject(val.projection)) {
-              this._ingestProjection(threadId, val.projection);
-              changed = true;
-            } else if (Array.isArray(val.providerTurns) || Array.isArray(val.turnItems)) {
-              this._ingestProjection(threadId, val);
-              changed = true;
+          } else if (msg._tag === "Exit" && msg.exit?._tag === "Success") {
+            const val = msg.exit.value;
+            if (isPlainObject(val)) {
+              decodeCompactIds(val);
+              if (isPlainObject(val.projection)) {
+                this._ingestProjection(threadId, val.projection);
+                changed = true;
+              } else if (Array.isArray(val.providerTurns) || Array.isArray(val.turnItems)) {
+                this._ingestProjection(threadId, val);
+                changed = true;
+              }
             }
+            if (reqId) this.requestToThread.delete(reqId);
           }
-          if (reqId) this.requestToThread.delete(reqId);
         }
+      } finally {
+        this._batchDepth -= 1;
+        this._flushBatch();
       }
 
       if (changed) this._emit();
     }
 
     getThreadAnalysis(threadId = this.activeThreadId) {
-      const nowMs = this.now();
       const targetId = threadId || this.activeThreadId;
       const threadState = targetId ? this.threads.get(targetId) : null;
 
@@ -900,77 +1089,129 @@
         };
       }
 
-      const sortedTurns = [...threadState.turns.values()].sort(
-        (a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0) || a.firstSeenAtMs - b.firstSeenAtMs
-      );
+      const hasActive =
+        threadState.runningTurnIds.size > 0 || threadState.activeItemIds.size > 0;
+      const nowMs = this.now();
+      if (
+        threadState.cachedAnalysis &&
+        threadState.cachedAnalysisVersion === threadState.version &&
+        (!hasActive || threadState.cachedAnalysisNowMs === nowMs)
+      ) {
+        return threadState.cachedAnalysis;
+      }
 
-      const analyzedTurns = sortedTurns.map((turn) =>
-        analyzeTurnTools(turn, this._getTurnItems(threadState, turn.id), nowMs)
-      );
+      let sortedTurns = threadState.sortedTurnsCache;
+      if (threadState.turnsOrderDirty || !sortedTurns) {
+        sortedTurns = [...threadState.turns.values()].sort(
+          (a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0) || a.firstSeenAtMs - b.firstSeenAtMs
+        );
+        threadState.sortedTurnsCache = sortedTurns;
+        threadState.turnsOrderDirty = false;
+      }
 
-      const runningTurn = [...analyzedTurns].reverse().find((t) => t.isRunning) || null;
-      const latestWithTools =
-        [...analyzedTurns].reverse().find((t) => t.toolCallCount > 0 || t.humanWaitCount > 0) ||
-        analyzedTurns[analyzedTurns.length - 1] ||
-        null;
+      const len = sortedTurns.length;
+      const analyzedTurns = new Array(len);
+      let runningTurn = null;
+      let latestWithTools = null;
 
-      const allToolEntries = [];
-      let totalToolExecMs = 0;
-      let totalCumulativeToolMs = 0;
-      let totalParallelSavedMs = 0;
-      let totalHumanWaitMs = 0;
-      let totalFailedCount = 0;
+      for (let i = 0; i < len; i++) {
+        const turn = this._getTurnAnalysis(threadState, sortedTurns[i], nowMs);
+        analyzedTurns[len - 1 - i] = turn;
+        if (turn.isRunning) runningTurn = turn;
+        if (turn.toolCallCount > 0 || turn.humanWaitCount > 0) latestWithTools = turn;
+      }
 
-      for (const turn of analyzedTurns) {
-        totalToolExecMs += turn.toolExecMs;
-        totalCumulativeToolMs += turn.cumulativeToolMs;
-        totalParallelSavedMs += turn.parallelSavedMs;
-        totalHumanWaitMs += turn.humanWaitMs;
-        totalFailedCount += turn.failedCount;
-        for (const entry of turn.waterfall) {
-          if (entry.kind === "tool") allToolEntries.push(entry);
+      const fallbackTurn = latestWithTools || analyzedTurns[0] || null;
+
+      // Reuse thread-wide tool aggregation when no tool items changed and no tool is actively running
+      const canReuseThreadAgg =
+        threadState.activeItemIds.size === 0 &&
+        threadState.cachedThreadAgg &&
+        threadState.cachedThreadAggVersion === threadState.toolDataVersion;
+
+      let threadAgg = threadState.cachedThreadAgg;
+      if (!canReuseThreadAgg) {
+        const allToolEntries = [];
+        let totalToolExecMs = 0;
+        let totalCumulativeToolMs = 0;
+        let totalParallelSavedMs = 0;
+        let totalHumanWaitMs = 0;
+        let totalFailedCount = 0;
+
+        for (let i = len - 1; i >= 0; i--) {
+          const turn = analyzedTurns[i];
+          totalToolExecMs += turn.toolExecMs;
+          totalCumulativeToolMs += turn.cumulativeToolMs;
+          totalParallelSavedMs += turn.parallelSavedMs;
+          totalHumanWaitMs += turn.humanWaitMs;
+          totalFailedCount += turn.failedCount;
+          const wf = turn.waterfall;
+          for (let j = 0; j < wf.length; j++) {
+            if (wf[j].kind === "tool") allToolEntries.push(wf[j]);
+          }
+        }
+
+        const threadBreakdown = aggregateToolEntries(allToolEntries);
+        const threadSlowestCalls = allToolEntries
+          .filter((e) => e.outcome !== "declined" && e.durationMs > 0)
+          .sort((a, b) => b.durationMs - a.durationMs)
+          .slice(0, 8);
+
+        threadAgg = {
+          threadTotals: {
+            toolCalls: allToolEntries.length,
+            toolExecMs: totalToolExecMs,
+            cumulativeToolMs: totalCumulativeToolMs,
+            parallelSavedMs: totalParallelSavedMs,
+            humanWaitMs: totalHumanWaitMs,
+            failedCount: totalFailedCount,
+            slowestTool: threadSlowestCalls[0] || null,
+          },
+          threadBreakdown,
+          threadSlowestCalls,
+        };
+        if (threadState.activeItemIds.size === 0) {
+          threadState.cachedThreadAgg = threadAgg;
+          threadState.cachedThreadAggVersion = threadState.toolDataVersion;
         }
       }
 
-      const threadBreakdown = aggregateToolEntries(allToolEntries);
-      const threadSlowestCalls = allToolEntries
-        .filter((e) => e.outcome !== "declined" && e.durationMs > 0)
-        .sort((a, b) => b.durationMs - a.durationMs)
-        .slice(0, 8);
-
-      return {
+      const result = {
         threadId: threadState.threadId,
         title: threadState.title,
-        currentTurn: runningTurn || latestWithTools,
-        turns: [...analyzedTurns].reverse(),
-        threadTotals: {
-          toolCalls: allToolEntries.length,
-          toolExecMs: totalToolExecMs,
-          cumulativeToolMs: totalCumulativeToolMs,
-          parallelSavedMs: totalParallelSavedMs,
-          humanWaitMs: totalHumanWaitMs,
-          failedCount: totalFailedCount,
-          slowestTool: threadSlowestCalls[0] || null,
-        },
-        threadBreakdown,
-        threadSlowestCalls,
+        currentTurn: runningTurn || fallbackTurn,
+        turns: analyzedTurns,
+        threadTotals: threadAgg.threadTotals,
+        threadBreakdown: threadAgg.threadBreakdown,
+        threadSlowestCalls: threadAgg.threadSlowestCalls,
       };
+      threadState.cachedAnalysis = result;
+      threadState.cachedAnalysisVersion = threadState.version;
+      threadState.cachedAnalysisNowMs = nowMs;
+      return result;
     }
 
     getHistoryAnalysis() {
+      if (
+        this._cachedHistoryAnalysis &&
+        this._cachedHistoryAnalysisVersion === this.historyVersion
+      ) {
+        return this._cachedHistoryAnalysis;
+      }
       const breakdown = aggregateToolEntries(this.history);
       let totalDurationMs = 0;
       let failedCount = 0;
-      for (const entry of this.history) {
+      for (let i = 0; i < this.history.length; i++) {
+        const entry = this.history[i];
         totalDurationMs += entry.durationMs || 0;
         if (entry.outcome === "failed") failedCount += 1;
       }
-      const slowestCalls = [...this.history]
+      const slowestCalls = this.history
         .filter((e) => e.durationMs > 0)
         .sort((a, b) => b.durationMs - a.durationMs)
         .slice(0, 8);
 
-      return {
+      const result = {
         totals: {
           calls: this.history.length,
           totalDurationMs,
@@ -981,6 +1222,9 @@
         breakdown,
         slowestCalls,
       };
+      this._cachedHistoryAnalysis = result;
+      this._cachedHistoryAnalysisVersion = this.historyVersion;
+      return result;
     }
   }
 

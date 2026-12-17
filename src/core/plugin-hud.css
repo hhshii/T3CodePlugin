@@ -1,24 +1,28 @@
 /* T3CodePlugin — Shared Plugin HUD Shell */
 
-#t3-hud-root {
+#t3-hud-root,
+.t3-hud-panel.is-sidebar-panel {
   --t3-hud-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --t3-hud-surface: color-mix(in srgb, var(--popover, var(--card, #ffffff)) 94%, transparent);
   --t3-hud-pill-bg: color-mix(in srgb, var(--card, #ffffff) 88%, transparent);
   --t3-hud-subtle-bg: color-mix(in srgb, var(--muted, var(--foreground, #18181b)) 42%, transparent);
   --t3-hud-hairline: color-mix(in srgb, var(--border, rgba(128, 128, 128, 0.25)) 90%, transparent);
   --t3-hud-sheen: inset 0 1px 0 color-mix(in srgb, #ffffff 10%, transparent);
-
-  position: fixed;
-  right: 16px;
-  bottom: 14px;
-  z-index: 2147483000;
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   font-size: 12px;
   line-height: 1.35;
   color: var(--foreground, #18181b);
   user-select: none;
-  pointer-events: none;
   -webkit-font-smoothing: antialiased;
+}
+
+#t3-hud-root {
+  position: fixed;
+  right: 16px;
+  bottom: 14px;
+  z-index: 2147483000;
+  pointer-events: none;
+  contain: layout style;
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
   transition:
@@ -27,8 +31,100 @@
     visibility 180ms step-start;
 }
 
-#t3-hud-root * {
+#t3-hud-root *,
+.t3-hud-panel.is-sidebar-panel * {
   box-sizing: border-box;
+}
+
+/* Docked inside T3 Code's native left sidebar */
+#t3-hud-root.is-sidebar {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  top: auto;
+  z-index: auto;
+  width: 100%;
+  pointer-events: auto;
+  transform: none;
+}
+
+#t3-hud-root.is-sidebar.t3-hud-hidden {
+  display: none;
+}
+
+.t3-hud-sidebar-chevron {
+  display: none;
+  margin-left: auto;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--sidebar-muted-foreground, var(--muted-foreground, #71717a));
+  opacity: 0.7;
+  transition: transform 160ms var(--t3-hud-ease-out), opacity 140ms ease;
+  flex-shrink: 0;
+}
+
+#t3-hud-root.is-sidebar .t3-hud-pill {
+  width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  justify-content: flex-start;
+  background: var(--sidebar-control-surface, var(--t3-hud-subtle-bg));
+  color: var(--sidebar-foreground, var(--foreground, #18181b));
+  border: 1px solid var(--sidebar-border, var(--t3-hud-hairline));
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transform: none;
+  overflow: hidden;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #t3-hud-root.is-sidebar .t3-hud-pill:hover {
+    background: var(--sidebar-row-hover, color-mix(in srgb, var(--sidebar-foreground, #18181b) 6%, transparent));
+    border-color: color-mix(in srgb, var(--sidebar-foreground, #18181b) 18%, var(--sidebar-border, var(--t3-hud-hairline)));
+    box-shadow: none;
+  }
+}
+
+#t3-hud-root.is-sidebar .t3-hud-pill[aria-expanded="true"] {
+  background: var(--sidebar-row-selected, var(--sidebar-row-hover, var(--t3-hud-subtle-bg)));
+  border-color: color-mix(in srgb, var(--sidebar-foreground, #18181b) 22%, var(--sidebar-border, var(--t3-hud-hairline)));
+}
+
+#t3-hud-root.is-sidebar .t3-hud-pill:active:not(.is-dragging) {
+  transform: scale(0.99);
+}
+
+#t3-hud-root.is-sidebar .t3-hud-pill-content {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  gap: 5px;
+  flex-wrap: nowrap;
+  font-size: 11px;
+}
+
+#t3-hud-root.is-sidebar .t3-hud-pill-segment {
+  min-width: 0;
+  gap: 4px;
+  overflow: hidden;
+}
+
+#t3-hud-root.is-sidebar .t3-hud-model {
+  max-width: 78px;
+}
+
+#t3-hud-root.is-sidebar .t3-hud-sidebar-chevron {
+  display: inline-flex;
+  align-items: center;
+}
+
+#t3-hud-root.is-sidebar .t3-hud-pill[aria-expanded="true"] .t3-hud-sidebar-chevron {
+  opacity: 1;
+  transform: translate3d(2px, 0, 0);
 }
 
 #t3-hud-root.t3-hud-hidden {
@@ -260,6 +356,7 @@
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
   overflow: hidden;
+  contain: layout style;
 
   pointer-events: none;
   visibility: hidden;
@@ -270,6 +367,13 @@
     opacity 130ms var(--t3-hud-ease-out),
     transform 140ms var(--t3-hud-ease-out),
     visibility 140ms step-end;
+}
+
+.t3-hud-panel.is-sidebar-panel {
+  position: fixed;
+  z-index: 2147483000;
+  transform-origin: bottom left;
+  transform: translate3d(-6px, 0, 0) scale(0.97);
 }
 
 .t3-hud-panel[data-align="bottom-left"] {

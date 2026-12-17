@@ -134,6 +134,10 @@
       pillShowToolsName: "Show tool summary in pill",
       pillShowToolsDesc: "Display active/total tool duration in the pill",
       sectionGeneral: "General",
+      displayModeLabel: "Display Position",
+      displayModeDesc: "Keep as a floating pill or dock inside T3 Code's sidebar",
+      modeFloating: "Floating Pill",
+      modeSidebar: "Docked in Sidebar",
       languageLabel: "Language",
       languageDesc: "Syncs automatically with T3 Code",
       followT3: "Follow T3 ({locale})",
@@ -242,6 +246,10 @@
       pillShowToolsName: "悬浮条显示工具耗时",
       pillShowToolsDesc: "在悬浮条中展示当前工具运行与累计耗时",
       sectionGeneral: "通用",
+      displayModeLabel: "展示位置",
+      displayModeDesc: "悬浮在页面上，或融合进 T3 Code 左侧边栏底部",
+      modeFloating: "悬浮胶囊",
+      modeSidebar: "融合侧边栏",
       languageLabel: "界面语言",
       languageDesc: "默认自动跟随 T3 Code 语言",
       followT3: "跟随 T3 ({locale})",
@@ -350,6 +358,10 @@
       pillShowToolsName: "懸浮條顯示工具耗時",
       pillShowToolsDesc: "在懸浮條中顯示目前工具執行與累計耗時",
       sectionGeneral: "一般",
+      displayModeLabel: "顯示位置",
+      displayModeDesc: "懸浮於畫面之上，或融合至 T3 Code 左側邊欄底部",
+      modeFloating: "懸浮膠囊",
+      modeSidebar: "融合側邊欄",
       languageLabel: "介面語言",
       languageDesc: "預設自動跟隨 T3 Code 語言",
       followT3: "跟隨 T3 ({locale})",
@@ -458,6 +470,10 @@
       pillShowToolsName: "ツール概要を表示",
       pillShowToolsDesc: "実行中/合計のツール時間をピルに表示",
       sectionGeneral: "一般",
+      displayModeLabel: "表示位置",
+      displayModeDesc: "フローティング表示、または T3 Code サイドバーに統合",
+      modeFloating: "フローティング",
+      modeSidebar: "サイドバー統合",
       languageLabel: "表示言語",
       languageDesc: "T3 Code の言語設定に自動追従",
       followT3: "T3 に合わせる ({locale})",
@@ -566,6 +582,10 @@
       pillShowToolsName: "도구 요약 표시",
       pillShowToolsDesc: "실행 중/누적 도구 시간을 바에 표시",
       sectionGeneral: "일반",
+      displayModeLabel: "표시 위치",
+      displayModeDesc: "플로팅 바로 띄우거나 T3 Code 사이드바에 통합",
+      modeFloating: "플로팅 바",
+      modeSidebar: "사이드바 통합",
       languageLabel: "언어",
       languageDesc: "T3 Code 언어 설정을 자동으로 따름",
       followT3: "T3 설정 따름 ({locale})",
@@ -653,42 +673,53 @@
         }
 
         const mountedModules = new Map();
+        let sharedTickTimer = null;
+
+        function syncSharedTickLoop() {
+          const shouldTick =
+            (settings.modules.tps && tpsStore.hasActiveTurn()) ||
+            (settings.modules.toolProfiler && toolStore.hasActiveActivity());
+          if (shouldTick && !sharedTickTimer) {
+            sharedTickTimer = setInterval(() => {
+              const stillActive =
+                (settings.modules.tps && tpsStore.hasActiveTurn()) ||
+                (settings.modules.toolProfiler && toolStore.hasActiveActivity());
+              if (!stillActive) {
+                clearInterval(sharedTickTimer);
+                sharedTickTimer = null;
+                return;
+              }
+              ctx.requestHudRender();
+            }, 250);
+          } else if (!shouldTick && sharedTickTimer) {
+            clearInterval(sharedTickTimer);
+            sharedTickTimer = null;
+          }
+        }
 
         function mountTpsModule() {
           const disposers = [];
           const activeId = ctx.getActiveThreadId();
           if (activeId) tpsStore.setActiveThreadId(activeId);
 
-          disposers.push(ctx.onRpcOutbound((raw) => tpsStore.handleOutboundMessage(raw)));
-          disposers.push(ctx.onRpcInbound((raw) => tpsStore.handleInboundMessage(raw)));
-          disposers.push(ctx.onThreadChange((threadId) => tpsStore.setActiveThreadId(threadId)));
+          disposers.push(ctx.onRpcOutbound((raw, parsed) => tpsStore.handleOutboundMessage(raw, parsed)));
+          disposers.push(ctx.onRpcInbound((raw, parsed) => tpsStore.handleInboundMessage(raw, parsed)));
+          disposers.push(ctx.onThreadChange((threadId) => {
+            tpsStore.setActiveThreadId(threadId);
+            syncSharedTickLoop();
+          }));
 
-          let tickTimer = null;
           let threadMounted = false;
           let threadMountedHasTurn = false;
+          let slotCache = null;
+          let lastTurnsHtml = "";
           let lastModelsSig = "";
 
-          function syncTickLoop(isRunning) {
-            if (isRunning && !tickTimer) {
-              tickTimer = setInterval(() => ctx.requestHudRender(), 200);
-            } else if (!isRunning && tickTimer) {
-              clearInterval(tickTimer);
-              tickTimer = null;
-            }
-          }
-
           const unsubStore = tpsStore.subscribe(() => {
-            const summary = tpsStore.getThreadSummary();
-            syncTickLoop(Boolean(summary.currentTurn && summary.currentTurn.isRunning));
+            syncSharedTickLoop();
             ctx.requestHudRender();
           });
           disposers.push(unsubStore);
-          disposers.push(() => {
-            if (tickTimer) {
-              clearInterval(tickTimer);
-              tickTimer = null;
-            }
-          });
 
           function buildThreadMetrics(summary) {
             const turn = summary.currentTurn;
@@ -793,7 +824,7 @@
               render() {
                 const summary = tpsStore.getThreadSummary();
                 const turn = summary.currentTurn;
-                syncTickLoop(Boolean(turn && turn.isRunning));
+                syncSharedTickLoop();
 
                 if (!turn) {
                   return `<span class="t3-hud-metric t3-hud-muted">⚡ TPS</span>`;
@@ -847,6 +878,8 @@
               unmount() {
                 threadMounted = false;
                 threadMountedHasTurn = false;
+                slotCache = null;
+                lastTurnsHtml = "";
               },
               render(container, { forceMount }) {
                 const summary = tpsStore.getThreadSummary();
@@ -858,13 +891,15 @@
                     container.innerHTML = `<div class="t3-hud-tab-view"><div class="t3-hud-empty">${escapeHtml(t("emptyThread"))}</div></div>`;
                     threadMounted = true;
                     threadMountedHasTurn = false;
+                    slotCache = null;
+                    lastTurnsHtml = "";
                   }
                   return;
                 }
 
                 const m = buildThreadMetrics(summary);
 
-                if (forceMount || !threadMounted || !threadMountedHasTurn) {
+                if (forceMount || !threadMounted || !threadMountedHasTurn || !slotCache) {
                   container.innerHTML = `
                     <div class="t3-hud-tab-view">
                       <div class="t3-hud-grid">
@@ -906,13 +941,18 @@
                       <div class="t3-hud-list" data-slot="turnsList">${m.recentTurnsHtml}</div>
                     </div>
                   `;
+                  slotCache = {};
+                  for (const el of container.querySelectorAll("[data-slot]")) {
+                    slotCache[el.dataset.slot] = el;
+                  }
+                  lastTurnsHtml = m.recentTurnsHtml;
                   threadMounted = true;
                   threadMountedHasTurn = true;
                   return;
                 }
 
                 const setSlot = (name, value) => {
-                  const el = container.querySelector(`[data-slot="${name}"]`);
+                  const el = slotCache[name];
                   if (el && el.textContent !== value) el.textContent = value;
                 };
                 setSlot("genSpeedLabel", m.genSpeedLabel);
@@ -936,9 +976,10 @@
                 setSlot("turnsHeader", m.turnsHeader);
                 setSlot("turnsModel", m.turnsModel);
 
-                const turnsList = container.querySelector('[data-slot="turnsList"]');
-                if (turnsList && turnsList.innerHTML !== m.recentTurnsHtml) {
+                const turnsList = slotCache.turnsList;
+                if (turnsList && lastTurnsHtml !== m.recentTurnsHtml) {
                   turnsList.innerHTML = m.recentTurnsHtml;
+                  lastTurnsHtml = m.recentTurnsHtml;
                 }
               },
             })
@@ -954,10 +995,10 @@
                 lastModelsSig = "";
               },
               render(container, { forceMount }) {
-                const leaderboard = tpsStore.getModelLeaderboard();
-                const sig = JSON.stringify([ctx.getLocale(), leaderboard]);
+                const sig = `${ctx.getLocale()}|${tpsStore.getHistoryVersion()}`;
                 if (!forceMount && sig === lastModelsSig) return;
                 lastModelsSig = sig;
+                const leaderboard = tpsStore.getModelLeaderboard();
 
                 if (leaderboard.length === 0) {
                   container.innerHTML = `<div class="t3-hud-tab-view"><div class="t3-hud-empty">${escapeHtml(t("emptyModels"))}</div></div>`;
@@ -1019,39 +1060,22 @@
           const activeId = ctx.getActiveThreadId();
           if (activeId) toolStore.setActiveThreadId(activeId);
 
-          disposers.push(ctx.onRpcOutbound((raw) => toolStore.handleOutboundMessage(raw)));
-          disposers.push(ctx.onRpcInbound((raw) => toolStore.handleInboundMessage(raw)));
-          disposers.push(ctx.onThreadChange((threadId) => toolStore.setActiveThreadId(threadId)));
+          disposers.push(ctx.onRpcOutbound((raw, parsed) => toolStore.handleOutboundMessage(raw, parsed)));
+          disposers.push(ctx.onRpcInbound((raw, parsed) => toolStore.handleInboundMessage(raw, parsed)));
+          disposers.push(ctx.onThreadChange((threadId) => {
+            toolStore.setActiveThreadId(threadId);
+            syncSharedTickLoop();
+          }));
 
           let scope = "turn";
           let turnView = "waterfall";
-          let tickTimer = null;
           let lastRenderSig = "";
 
-          function syncTickLoop(shouldTick) {
-            if (shouldTick && !tickTimer) {
-              tickTimer = setInterval(() => ctx.requestHudRender(), 200);
-            } else if (!shouldTick && tickTimer) {
-              clearInterval(tickTimer);
-              tickTimer = null;
-            }
-          }
-
           const unsubStore = toolStore.subscribe(() => {
-            const turn = toolStore.getThreadAnalysis().currentTurn;
-            const active = Boolean(
-              turn && (turn.isRunning || turn.activeToolCount > 0 || turn.activeHumanCount > 0)
-            );
-            syncTickLoop(active);
+            syncSharedTickLoop();
             ctx.requestHudRender();
           });
           disposers.push(unsubStore);
-          disposers.push(() => {
-            if (tickTimer) {
-              clearInterval(tickTimer);
-              tickTimer = null;
-            }
-          });
 
           function renderOutcomeBadge(outcome, exitCode) {
             if (outcome === "running") {
@@ -1369,10 +1393,7 @@
               render() {
                 const analysis = toolStore.getThreadAnalysis();
                 const turn = analysis.currentTurn;
-                const active = Boolean(
-                  turn && (turn.isRunning || turn.activeToolCount > 0 || turn.activeHumanCount > 0)
-                );
-                syncTickLoop(active);
+                syncSharedTickLoop();
 
                 if (!settings.pillShowTools) return "";
 
@@ -1424,16 +1445,16 @@
                 lastRenderSig = "";
               },
               render(container, { forceMount }) {
-                const analysis = toolStore.getThreadAnalysis();
-                const hist = scope === "history" ? toolStore.getHistoryAnalysis() : null;
-                const sig = JSON.stringify([
-                  ctx.getLocale(),
-                  scope,
-                  turnView,
-                  scope === "history" ? hist : analysis,
-                ]);
+                const loc = ctx.getLocale();
+                const hasActive = toolStore.hasActiveActivity();
+                const sig =
+                  scope === "history"
+                    ? `${loc}|history|${toolStore.getHistoryVersion()}`
+                    : `${loc}|${scope}|${turnView}|${toolStore.activeThreadId || ""}|${toolStore.getThreadVersion()}|${hasActive ? Math.floor(Date.now() / 200) : 0}`;
                 if (!forceMount && sig === lastRenderSig) return;
                 lastRenderSig = sig;
+                const analysis = scope === "history" ? null : toolStore.getThreadAnalysis();
+                const hist = scope === "history" ? toolStore.getHistoryAnalysis() : null;
 
                 const prevScrollTop = container.scrollTop;
 
@@ -1582,14 +1603,10 @@
           render(container, { forceMount }) {
             const currentPref = ctx.getLocalePreference();
             const detected = ctx.getDetectedLocale();
+            const currentHudMode = typeof ctx.getHudMode === "function" ? ctx.getHudMode() : "floating";
             const otherPlugins = ctx.host.listPlugins().filter((p) => p.id !== "monitor");
-            const sig = JSON.stringify([
-              ctx.getLocale(),
-              currentPref,
-              detected,
-              settings,
-              otherPlugins,
-            ]);
+            const otherSig = otherPlugins.map((p) => `${p.id}:${p.enabled ? 1 : 0}`).join(",");
+            const sig = `${ctx.getLocale()}|${currentPref}|${detected}|${currentHudMode}|${settings.modules.tps ? 1 : 0}|${settings.modules.toolProfiler ? 1 : 0}|${settings.pillShowTtft ? 1 : 0}|${settings.pillShowTools ? 1 : 0}|${otherSig}`;
             if (!forceMount && sig === lastSettingsSig) return;
             lastSettingsSig = sig;
 
@@ -1691,6 +1708,18 @@
                 <div class="t3-hud-list">
                   <div class="t3-hud-row">
                     <div class="t3-hud-row-left">
+                      <span class="t3-hud-row-name">${escapeHtml(t("displayModeLabel"))}</span>
+                      <span class="t3-hud-row-meta">${escapeHtml(t("displayModeDesc"))}</span>
+                    </div>
+                    <div class="t3-hud-row-right">
+                      <select class="t3-hud-select" data-action="select-hud-mode" aria-label="${escapeHtml(t("displayModeLabel"))}">
+                        <option value="floating"${currentHudMode === "floating" ? " selected" : ""}>${escapeHtml(t("modeFloating"))}</option>
+                        <option value="sidebar"${currentHudMode === "sidebar" ? " selected" : ""}>${escapeHtml(t("modeSidebar"))}</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="t3-hud-row">
+                    <div class="t3-hud-row-left">
                       <span class="t3-hud-row-name">${escapeHtml(t("languageLabel"))}</span>
                       <span class="t3-hud-row-meta">${escapeHtml(t("languageDesc"))}</span>
                     </div>
@@ -1719,6 +1748,13 @@
               });
             }
 
+            const hudModeSelect = container.querySelector('[data-action="select-hud-mode"]');
+            if (hudModeSelect && typeof ctx.setHudMode === "function") {
+              hudModeSelect.addEventListener("change", () => {
+                ctx.setHudMode(hudModeSelect.value);
+              });
+            }
+
             const localeSelect = container.querySelector('[data-action="select-locale"]');
             if (localeSelect) {
               localeSelect.addEventListener("change", () => {
@@ -1738,6 +1774,9 @@
         // Initial mount according to persisted settings
         syncModuleState("tps");
         syncModuleState("toolProfiler");
+        if (typeof ctx.onHudModeChange === "function") {
+          ctx.onHudModeChange(() => ctx.requestHudRender());
+        }
 
         const api = {
           getSettings: () => ({
@@ -1768,6 +1807,10 @@
         return {
           api,
           dispose() {
+            if (sharedTickTimer) {
+              clearInterval(sharedTickTimer);
+              sharedTickTimer = null;
+            }
             for (const [key, dispose] of [...mountedModules.entries()]) {
               mountedModules.delete(key);
               try {

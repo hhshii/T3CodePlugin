@@ -12,18 +12,134 @@
 
   const ENABLED_STORAGE_KEY = "t3code-plugin:enabled:v1";
   const LOCALE_STORAGE_KEY = "t3code-plugin:locale:v1";
+  const HUD_MODE_STORAGE_KEY = "t3code-plugin:hud:mode:v1";
+  const VALID_HUD_MODES = new Set(["floating", "sidebar"]);
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  function isPlainObject(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  }
+
+  /**
+   * Decodes T3 Code's compact ID table (`ids` array) once per parsed frame so
+   * multiple plugin consumers never re-walk or re-decode the same payload.
+   */
+  function decodeCompactIdsOnce(frame) {
+    if (!isPlainObject(frame) || frame.__t3IdsDecoded || !Array.isArray(frame.ids)) return frame;
+    const table = frame.ids;
+    const tableLen = table.length;
+    const hydrateObject = (obj) => {
+      if (!isPlainObject(obj)) return;
+      for (const key in obj) {
+        if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+        const val = obj[key];
+        if (typeof val === "number") {
+          if ((key === "id" || key.endsWith("Id")) && val >= 0 && val < tableLen) {
+            obj[key] = table[val];
+          }
+        } else if (Array.isArray(val) && key.endsWith("Ids")) {
+          for (let i = 0; i < val.length; i++) {
+            const idx = val[i];
+            if (typeof idx === "number" && idx >= 0 && idx < tableLen) {
+              val[i] = table[idx];
+            }
+          }
+        } else if (key === "item" && isPlainObject(val)) {
+          hydrateObject(val);
+        }
+      }
+    };
+
+    const target = isPlainObject(frame.projection) ? frame.projection : frame;
+    for (const key in target) {
+      if (!Object.prototype.hasOwnProperty.call(target, key)) continue;
+      const val = target[key];
+      if (Array.isArray(val)) {
+        for (let i = 0; i < val.length; i++) {
+          if (isPlainObject(val[i])) hydrateObject(val[i]);
+        }
+      } else if (isPlainObject(val)) {
+        hydrateObject(val);
+      }
+    }
+    frame.__t3IdsDecoded = true;
+    return frame;
+  }
 
   function parseJsonMessages(raw) {
     if (typeof raw !== "string") return [];
-    const trimmed = raw.trim();
-    if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return [];
+    const len = raw.length;
+    if (len < 2) return [];
+    let first = raw.charCodeAt(0);
+    if (first <= 32) {
+      const trimmed = raw.trim();
+      if (!trimmed) return [];
+      first = trimmed.charCodeAt(0);
+      if (first !== 123 && first !== 91) return [];
+      try {
+        const parsed = JSON.parse(trimmed);
+        return Array.isArray(parsed) ? parsed : [parsed];
+      } catch {
+        return [];
+      }
+    }
+    if (first !== 123 && first !== 91) return [];
     try {
-      const parsed = JSON.parse(trimmed);
+      const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [parsed];
     } catch {
       return [];
     }
+  }
+
+  /**
+   * Fast O(n) C++ substring pre-check before JSON.parse on inbound frames so
+   * high-volume unrelated frames (terminal output, git diffs, pings) are skipped
+   * in nanoseconds without allocating or parsing JSON.
+   */
+  function isMonitorRelevantInbound(raw) {
+    if (typeof raw !== "string" || raw.length < 16) return false;
+    // Most frames are Chunk/Exit; fast-reject anything without relevant markers
+    return (
+      raw.indexOf('"text-delta"') !== -1 ||
+      raw.indexOf('"provider-turn.updated"') !== -1 ||
+      raw.indexOf('"turn-item.updated"') !== -1 ||
+      raw.indexOf('"snapshot"') !== -1 ||
+      raw.indexOf('"providerTurns"') !== -1 ||
+      raw.indexOf('"turnItems"') !== -1 ||
+      raw.indexOf('"visibleTurnItems"') !== -1 ||
+      raw.indexOf('"thread.updated"') !== -1
+    );
+  }
+
+  function isMonitorRelevantOutbound(raw) {
+    if (typeof raw !== "string" || raw.length < 16) return false;
+    return (
+      raw.indexOf("subscribeThread") !== -1 ||
+      raw.indexOf("getThreadProjection") !== -1 ||
+      raw.indexOf('"Interrupt"') !== -1
+    );
+  }
+
+  function hydrateInboundMessages(messages) {
+    for (let i = 0; i < messages.length; i++) {
+      const msg = messages[i];
+      if (!isPlainObject(msg)) continue;
+      if (msg._tag === "Chunk" && Array.isArray(msg.values)) {
+        const vals = msg.values;
+        for (let j = 0; j < vals.length; j++) {
+          if (isPlainObject(vals[j]) && Array.isArray(vals[j].ids)) {
+            decodeCompactIdsOnce(vals[j]);
+          }
+        }
+      } else if (msg._tag === "Exit" && msg.exit && msg.exit._tag === "Success") {
+        const val = msg.exit.value;
+        if (isPlainObject(val) && Array.isArray(val.ids)) {
+          decodeCompactIdsOnce(val);
+        }
+      }
+    }
+    return messages;
   }
 
   function normalizeLocaleTag(raw) {
@@ -97,6 +213,7 @@
     const inboundListeners = new Set();
     const threadChangeListeners = new Set();
     const localeChangeListeners = new Set();
+    const hudModeChangeListeners = new Set();
     const registryListeners = new Set();
     const hudListeners = new Set();
     const hudTabs = new Map();
@@ -109,6 +226,7 @@
     let localePreference = "auto";
     let detectedLocale = "en";
     let currentLocale = "en";
+    let hudMode = "floating";
 
     function loadPreferences() {
       if (!storage) return;
@@ -131,6 +249,39 @@
       } catch {
         // Ignore storage error
       }
+      try {
+        const savedMode = storage.getItem(HUD_MODE_STORAGE_KEY);
+        if (typeof savedMode === "string" && VALID_HUD_MODES.has(savedMode.trim())) {
+          hudMode = savedMode.trim();
+        }
+      } catch {
+        // Ignore storage error
+      }
+    }
+
+    function saveHudMode() {
+      if (!storage) return;
+      try {
+        storage.setItem(HUD_MODE_STORAGE_KEY, hudMode);
+      } catch {
+        // Ignore quota errors
+      }
+    }
+
+    function setHudMode(nextMode) {
+      const normalized = typeof nextMode === "string" ? nextMode.trim() : "";
+      if (!VALID_HUD_MODES.has(normalized) || normalized === hudMode) return hudMode;
+      hudMode = normalized;
+      saveHudMode();
+      for (const listener of hudModeChangeListeners) {
+        try {
+          listener(hudMode);
+        } catch {
+          // Isolate listener errors
+        }
+      }
+      notifyHud("mode");
+      return hudMode;
     }
 
     function saveEnabledOverrides() {
@@ -351,21 +502,26 @@
     }
 
     function emitOutbound(raw) {
-      const messages = parseJsonMessages(raw);
-      for (const msg of messages) {
-        if (
-          msg &&
-          msg._tag === "Request" &&
-          msg.payload &&
-          typeof msg.payload.threadId === "string" &&
-          (msg.tag === "orchestration.subscribeThread" || msg.tag === "peerLinks.subscribeThread")
-        ) {
-          setActiveThreadId(msg.payload.threadId);
+      let messages = null;
+      if (isMonitorRelevantOutbound(raw)) {
+        messages = parseJsonMessages(raw);
+        for (let i = 0; i < messages.length; i++) {
+          const msg = messages[i];
+          if (
+            msg &&
+            msg._tag === "Request" &&
+            msg.payload &&
+            typeof msg.payload.threadId === "string" &&
+            (msg.tag === "orchestration.subscribeThread" || msg.tag === "peerLinks.subscribeThread")
+          ) {
+            setActiveThreadId(msg.payload.threadId);
+          }
         }
       }
+      if (outboundListeners.size === 0) return;
       for (const listener of outboundListeners) {
         try {
-          listener(raw);
+          listener(raw, messages);
         } catch {
           // Isolate plugin errors
         }
@@ -373,9 +529,14 @@
     }
 
     function emitInbound(raw) {
+      if (inboundListeners.size === 0) return;
+      let messages = null;
+      if (isMonitorRelevantInbound(raw)) {
+        messages = hydrateInboundMessages(parseJsonMessages(raw));
+      }
       for (const listener of inboundListeners) {
         try {
-          listener(raw);
+          listener(raw, messages);
         } catch {
           // Isolate plugin errors
         }
@@ -510,6 +671,14 @@
           disposers.push(unsub);
           return unsub;
         },
+        onHudModeChange(fn) {
+          hudModeChangeListeners.add(fn);
+          const unsub = () => hudModeChangeListeners.delete(fn);
+          disposers.push(unsub);
+          return unsub;
+        },
+        getHudMode: () => hudMode,
+        setHudMode,
         getLocale: () => currentLocale,
         getLocalePreference: () => localePreference,
         getDetectedLocale: () => detectedLocale,
@@ -647,7 +816,7 @@
     }
 
     const host = {
-      version: "0.2.0",
+      version: "0.4.0",
       storage,
       registerPlugin,
       isEnabled,
@@ -655,6 +824,12 @@
       listPlugins,
       getActiveThreadId: () => activeThreadId,
       setActiveThreadId,
+      getHudMode: () => hudMode,
+      setHudMode,
+      onHudModeChange(fn) {
+        hudModeChangeListeners.add(fn);
+        return () => hudModeChangeListeners.delete(fn);
+      },
       getLocale: () => currentLocale,
       getDetectedLocale: () => detectedLocale,
       getLocalePreference: () => localePreference,

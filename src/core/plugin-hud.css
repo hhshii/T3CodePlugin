@@ -1,7 +1,7 @@
 /* T3CodePlugin — Shared Plugin HUD Shell */
 
 #t3-hud-root,
-.t3-hud-panel.is-sidebar-panel {
+.t3-hud-panel.is-docked-panel {
   --t3-hud-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --t3-hud-surface: color-mix(in srgb, var(--popover, var(--card, #ffffff)) 94%, transparent);
   --t3-hud-pill-bg: color-mix(in srgb, var(--card, #ffffff) 88%, transparent);
@@ -32,7 +32,7 @@
 }
 
 #t3-hud-root *,
-.t3-hud-panel.is-sidebar-panel * {
+.t3-hud-panel.is-docked-panel * {
   box-sizing: border-box;
 }
 
@@ -123,6 +123,89 @@
 }
 
 #t3-hud-root.is-sidebar .t3-hud-pill[aria-expanded="true"] .t3-hud-sidebar-chevron {
+  opacity: 1;
+  transform: translate3d(2px, 0, 0);
+}
+
+/* Docked inside T3 Code's Thread Details card ([data-thread-details-card]) */
+#t3-hud-root.is-thread-details {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  top: auto;
+  z-index: auto;
+  width: 100%;
+  flex-shrink: 0;
+  pointer-events: auto;
+  transform: none;
+  border-top: 1px solid color-mix(in srgb, var(--border, rgba(128, 128, 128, 0.25)) 65%, transparent);
+  padding: 5px 6px;
+}
+
+#t3-hud-root.is-thread-details.t3-hud-hidden {
+  display: none;
+}
+
+#t3-hud-root.is-thread-details .t3-hud-pill {
+  width: 100%;
+  height: auto;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  justify-content: flex-start;
+  background: transparent;
+  color: var(--foreground, #18181b);
+  border: 1px solid transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transform: none;
+  overflow: hidden;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #t3-hud-root.is-thread-details .t3-hud-pill:hover {
+    background: color-mix(in srgb, var(--accent, var(--muted, #71717a)) 55%, transparent);
+    border-color: color-mix(in srgb, var(--border, rgba(128, 128, 128, 0.25)) 60%, transparent);
+    box-shadow: none;
+  }
+}
+
+#t3-hud-root.is-thread-details .t3-hud-pill[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent, var(--muted, #71717a)) 70%, transparent);
+  border-color: color-mix(in srgb, var(--border, rgba(128, 128, 128, 0.25)) 80%, transparent);
+}
+
+#t3-hud-root.is-thread-details .t3-hud-pill:active:not(.is-dragging) {
+  transform: scale(0.99);
+}
+
+#t3-hud-root.is-thread-details .t3-hud-pill-content {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  gap: 5px;
+  flex-wrap: nowrap;
+  font-size: 11px;
+}
+
+#t3-hud-root.is-thread-details .t3-hud-pill-segment {
+  min-width: 0;
+  gap: 4px;
+  overflow: hidden;
+}
+
+#t3-hud-root.is-thread-details .t3-hud-model {
+  max-width: 72px;
+}
+
+#t3-hud-root.is-thread-details .t3-hud-sidebar-chevron {
+  display: inline-flex;
+  align-items: center;
+}
+
+#t3-hud-root.is-thread-details .t3-hud-pill[aria-expanded="true"] .t3-hud-sidebar-chevron {
   opacity: 1;
   transform: translate3d(2px, 0, 0);
 }
@@ -369,11 +452,19 @@
     visibility 140ms step-end;
 }
 
-.t3-hud-panel.is-sidebar-panel {
+.t3-hud-panel.is-docked-panel {
   position: fixed;
   z-index: 2147483000;
+}
+
+.t3-hud-panel.is-sidebar-panel {
   transform-origin: bottom left;
   transform: translate3d(-6px, 0, 0) scale(0.97);
+}
+
+.t3-hud-panel.is-thread-details-panel {
+  transform-origin: bottom right;
+  transform: translate3d(6px, 0, 0) scale(0.97);
 }
 
 .t3-hud-panel[data-align="bottom-left"] {

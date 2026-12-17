@@ -13,7 +13,7 @@
   const ENABLED_STORAGE_KEY = "t3code-plugin:enabled:v1";
   const LOCALE_STORAGE_KEY = "t3code-plugin:locale:v1";
   const HUD_MODE_STORAGE_KEY = "t3code-plugin:hud:mode:v1";
-  const VALID_HUD_MODES = new Set(["floating", "sidebar"]);
+  const VALID_HUD_MODES = new Set(["floating", "sidebar", "thread-details"]);
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   function isPlainObject(value) {

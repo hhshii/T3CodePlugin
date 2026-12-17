@@ -23,15 +23,17 @@
       tabPlugins: "Plugins",
       footerHint: "Option+T toggle · Drag to move",
       footerHintSidebar: "Option+T toggle · Docked in sidebar",
+      footerHintThreadDetails: "Option+T toggle · Docked in thread details",
       resetPos: "Reset pos",
       pillTooltip: "Click to open T3CodePlugin · Drag to reposition · Double-click to reset",
       sidebarTooltip: "Click to open T3CodePlugin panel",
       pillIdle: "Plugins",
       pluginsTitle: "Installed Plugins ({count})",
       displayModeLabel: "Display Position",
-      displayModeDesc: "Floating pill or docked in sidebar",
+      displayModeDesc: "Floating pill, sidebar, or thread details",
       modeFloating: "Floating Pill",
       modeSidebar: "Docked in Sidebar",
+      modeThreadDetails: "Thread Details",
       languageLabel: "Language",
       languageDesc: "Syncs automatically with T3 Code",
       followT3: "Follow T3 ({locale})",
@@ -44,15 +46,17 @@
       tabPlugins: "插件",
       footerHint: "Option+T 显隐 · 拖动移动",
       footerHintSidebar: "Option+T 显隐 · 已融合至侧边栏",
+      footerHintThreadDetails: "Option+T 显隐 · 已融合至会话详情",
       resetPos: "复位",
       pillTooltip: "点击展开插件面板 · 拖动调整位置 · 双击复位",
       sidebarTooltip: "点击展开 T3 插件详细面板",
       pillIdle: "插件",
       pluginsTitle: "已安装插件 ({count})",
       displayModeLabel: "展示位置",
-      displayModeDesc: "悬浮胶囊或融合进左侧边栏",
+      displayModeDesc: "悬浮胶囊、左侧边栏或右侧会话详情",
       modeFloating: "悬浮胶囊",
       modeSidebar: "融合侧边栏",
+      modeThreadDetails: "融合会话详情",
       languageLabel: "界面语言",
       languageDesc: "默认自动跟随 T3 Code 语言",
       followT3: "跟随 T3 ({locale})",
@@ -65,15 +69,17 @@
       tabPlugins: "外掛",
       footerHint: "Option+T 顯隱 · 拖曳移動",
       footerHintSidebar: "Option+T 顯隱 · 已融合至側邊欄",
+      footerHintThreadDetails: "Option+T 顯隱 · 已融合至對話詳情",
       resetPos: "重設位置",
       pillTooltip: "點擊展開外掛面板 · 拖曳調整位置 · 雙擊重設",
       sidebarTooltip: "點擊展開 T3 外掛詳細面板",
       pillIdle: "外掛",
       pluginsTitle: "已安裝外掛 ({count})",
       displayModeLabel: "顯示位置",
-      displayModeDesc: "懸浮膠囊或融合至左側邊欄",
+      displayModeDesc: "懸浮膠囊、左側邊欄或右側對話詳情",
       modeFloating: "懸浮膠囊",
       modeSidebar: "融合側邊欄",
+      modeThreadDetails: "融合對話詳情",
       languageLabel: "介面語言",
       languageDesc: "預設自動跟隨 T3 Code 語言",
       followT3: "跟隨 T3 ({locale})",
@@ -86,15 +92,17 @@
       tabPlugins: "プラグイン",
       footerHint: "Option+T 表示切替 · ドラッグ移動",
       footerHintSidebar: "Option+T 表示切替 · サイドバー統合中",
+      footerHintThreadDetails: "Option+T 表示切替 · スレッド詳細に統合中",
       resetPos: "位置リセット",
       pillTooltip: "クリックで詳細表示 · ドラッグで移動 · ダブルクリックでリセット",
       sidebarTooltip: "クリックで T3 プラグインパネルを開く",
       pillIdle: "プラグイン",
       pluginsTitle: "導入済みプラグイン ({count})",
       displayModeLabel: "表示位置",
-      displayModeDesc: "フローティングまたはサイドバーに統合",
+      displayModeDesc: "フローティング、サイドバー、またはスレッド詳細に統合",
       modeFloating: "フローティング",
       modeSidebar: "サイドバー統合",
+      modeThreadDetails: "スレッド詳細に統合",
       languageLabel: "表示言語",
       languageDesc: "T3 Code の言語設定に自動追従",
       followT3: "T3 に合わせる ({locale})",
@@ -107,15 +115,17 @@
       tabPlugins: "플러그인",
       footerHint: "Option+T 표시 전환 · 드래그 이동",
       footerHintSidebar: "Option+T 표시 전환 · 사이드바 통합됨",
+      footerHintThreadDetails: "Option+T 표시 전환 · 스레드 세부정보에 통합됨",
       resetPos: "위치 초기화",
       pillTooltip: "클릭하여 패널 열기 · 드래그로 이동 · 더블클릭으로 초기화",
       sidebarTooltip: "클릭하여 T3 플러그인 패널 열기",
       pillIdle: "플러그인",
       pluginsTitle: "설치된 플러그인 ({count})",
       displayModeLabel: "표시 위치",
-      displayModeDesc: "플로팅 바 또는 사이드바에 통합",
+      displayModeDesc: "플로팅 바, 사이드바 또는 스레드 세부정보에 통합",
       modeFloating: "플로팅 바",
       modeSidebar: "사이드바 통합",
+      modeThreadDetails: "스레드 세부정보 통합",
       languageLabel: "언어",
       languageDesc: "T3 Code 언어 설정을 자동으로 따름",
       followT3: "T3 설정 따름 ({locale})",
@@ -195,7 +205,7 @@
     const staticI18nNodes = [...panel.querySelectorAll("[data-i18n]")];
 
     let isOpen = false;
-    let isDockedInSidebar = false;
+    let dockedTarget = null; // null | "sidebar" | "thread-details"
     let savedFloatingPos = null;
     let activeTabId = null;
     let mountedTabId = null;
@@ -244,7 +254,7 @@
 
     function updatePanelAlignment() {
       const rect = pill.getBoundingClientRect();
-      if (isDockedInSidebar) {
+      if (dockedTarget === "sidebar") {
         panel.dataset.align = "sidebar-right";
         const panelWidth = 404;
         const left = Math.min(
@@ -252,6 +262,25 @@
           Math.max(12, window.innerWidth - panelWidth - 12)
         );
         const bottom = Math.max(12, Math.round(window.innerHeight - rect.bottom));
+        panel.style.left = `${left}px`;
+        panel.style.bottom = `${bottom}px`;
+        panel.style.right = "auto";
+        panel.style.top = "auto";
+        return;
+      }
+      if (dockedTarget === "thread-details") {
+        panel.dataset.align = "thread-details-left";
+        const panelWidth = Math.min(404, window.innerWidth - 24);
+        const preferredLeft = Math.round(rect.left - panelWidth - 10);
+        const left =
+          preferredLeft >= 12
+            ? preferredLeft
+            : Math.min(
+                Math.max(12, Math.round(rect.right - panelWidth)),
+                Math.max(12, window.innerWidth - panelWidth - 12)
+              );
+        const maxBottom = Math.max(12, window.innerHeight - 120);
+        const bottom = Math.min(maxBottom, Math.max(12, Math.round(window.innerHeight - rect.bottom)));
         panel.style.left = `${left}px`;
         panel.style.bottom = `${bottom}px`;
         panel.style.right = "auto";
@@ -283,7 +312,21 @@
       return { sidebar, container };
     }
 
-    function disconnectSidebarObservers() {
+    function findThreadDetailsMountTarget() {
+      const cards = document.querySelectorAll("[data-thread-details-card]");
+      if (cards.length === 0) return null;
+      let chosen = null;
+      for (const card of cards) {
+        if (card.offsetWidth > 0 && card.offsetHeight > 0) {
+          chosen = card;
+          break;
+        }
+      }
+      if (!chosen) chosen = cards[0];
+      return { card: chosen, container: chosen };
+    }
+
+    function disconnectDockObservers() {
       if (sidebarAttrObserver) {
         sidebarAttrObserver.disconnect();
         sidebarAttrObserver = null;
@@ -295,7 +338,7 @@
       observedSidebarEl = null;
     }
 
-    function scheduleSidebarSync() {
+    function scheduleDockSync() {
       if (sidebarSyncScheduled) return;
       sidebarSyncScheduled = true;
       requestAnimationFrame(() => {
@@ -314,7 +357,7 @@
         if (observedSidebarEl !== sidebarEl) {
           if (sidebarAttrObserver) sidebarAttrObserver.disconnect();
           observedSidebarEl = sidebarEl;
-          sidebarAttrObserver = new MutationObserver(scheduleSidebarSync);
+          sidebarAttrObserver = new MutationObserver(scheduleDockSync);
           sidebarAttrObserver.observe(sidebarEl, {
             attributes: true,
             attributeFilter: ["data-state", "data-collapsible", "class", "style"],
@@ -328,13 +371,39 @@
         }
         sidebarSearchObserver = new MutationObserver(() => {
           if (document.querySelector('[data-slot="sidebar"]')) {
-            scheduleSidebarSync();
+            scheduleDockSync();
           }
         });
         sidebarSearchObserver.observe(document.body, {
           childList: true,
           subtree: true,
         });
+      }
+    }
+
+    function ensureThreadDetailsObserver(cardEl) {
+      if (typeof MutationObserver !== "function") return;
+      if (sidebarAttrObserver) {
+        sidebarAttrObserver.disconnect();
+        sidebarAttrObserver = null;
+        observedSidebarEl = null;
+      }
+      if (!sidebarSearchObserver && document.body) {
+        sidebarSearchObserver = new MutationObserver(() => {
+          if (
+            (dockedTarget === "thread-details" && !root.isConnected) ||
+            (dockedTarget !== "thread-details" && document.querySelector("[data-thread-details-card]"))
+          ) {
+            scheduleDockSync();
+          }
+        });
+        sidebarSearchObserver.observe(document.body, {
+          childList: true,
+          subtree: true,
+        });
+      }
+      if (cardEl && !observedSidebarEl) {
+        observedSidebarEl = cardEl;
       }
     }
 
@@ -349,9 +418,11 @@
           if (panel.parentNode !== document.body) {
             document.body.appendChild(panel);
           }
-          isDockedInSidebar = true;
+          dockedTarget = "sidebar";
           root.classList.add("is-sidebar");
-          panel.classList.add("is-sidebar-panel");
+          root.classList.remove("is-thread-details");
+          panel.classList.add("is-docked-panel", "is-sidebar-panel");
+          panel.classList.remove("is-thread-details-panel");
           root.style.left = "";
           root.style.top = "";
           root.style.right = "";
@@ -361,19 +432,42 @@
           if (isOpen) updatePanelAlignment();
           return;
         }
-        // Sidebar collapsed or not yet mounted: watch for it and fall back to floating
         const existingSidebar =
           document.querySelector('[data-slot="sidebar"][data-side="left"]') ||
           document.querySelector('[data-slot="sidebar"]');
         ensureSidebarObservers(existingSidebar || null);
+      } else if (desiredMode === "thread-details") {
+        const target = findThreadDetailsMountTarget();
+        if (target) {
+          if (root.parentNode !== target.container) {
+            target.container.appendChild(root);
+          }
+          if (panel.parentNode !== document.body) {
+            document.body.appendChild(panel);
+          }
+          dockedTarget = "thread-details";
+          root.classList.add("is-thread-details");
+          root.classList.remove("is-sidebar");
+          panel.classList.add("is-docked-panel", "is-thread-details-panel");
+          panel.classList.remove("is-sidebar-panel");
+          root.style.left = "";
+          root.style.top = "";
+          root.style.right = "";
+          root.style.bottom = "";
+          ensureThreadDetailsObserver(target.card);
+          labelsDirty = true;
+          if (isOpen) updatePanelAlignment();
+          return;
+        }
+        ensureThreadDetailsObserver(null);
       } else {
-        disconnectSidebarObservers();
+        disconnectDockObservers();
       }
 
-      const wasDocked = isDockedInSidebar;
-      isDockedInSidebar = false;
-      root.classList.remove("is-sidebar");
-      panel.classList.remove("is-sidebar-panel");
+      const wasDocked = dockedTarget !== null;
+      dockedTarget = null;
+      root.classList.remove("is-sidebar", "is-thread-details");
+      panel.classList.remove("is-docked-panel", "is-sidebar-panel", "is-thread-details-panel");
       if (root.parentNode !== document.body) {
         document.body.appendChild(root);
       }
@@ -460,32 +554,35 @@
         activeTab && typeof activeTab.getTitle === "function"
           ? activeTab.getTitle()
           : `⚡ ${t("panelTitle")}`;
-      const labelSig = `${Host.getLocale()}|${isDockedInSidebar ? 1 : 0}|${nextTitle}`;
+      const labelSig = `${Host.getLocale()}|${dockedTarget || "floating"}|${nextTitle}`;
       if (!labelsDirty && labelSig === lastLabelSig) return;
       labelsDirty = false;
       lastLabelSig = labelSig;
 
       for (const node of staticI18nNodes) {
-        const key =
-          node === footerHintEl && isDockedInSidebar ? "footerHintSidebar" : node.dataset.i18n;
+        let key = node.dataset.i18n;
+        if (node === footerHintEl) {
+          if (dockedTarget === "sidebar") key = "footerHintSidebar";
+          else if (dockedTarget === "thread-details") key = "footerHintThreadDetails";
+        }
         const nextText = t(key);
         if (node.textContent !== nextText) {
           node.textContent = nextText;
         }
       }
       if (resetPosBtn) {
-        resetPosBtn.style.display = isDockedInSidebar ? "none" : "";
+        resetPosBtn.style.display = dockedTarget ? "none" : "";
       }
       if (panelTitleEl.textContent !== nextTitle) {
         panelTitleEl.textContent = nextTitle;
       }
-      pill.title = isDockedInSidebar ? t("sidebarTooltip") : t("pillTooltip");
+      pill.title = dockedTarget ? t("sidebarTooltip") : t("pillTooltip");
       panel.setAttribute("aria-label", `T3CodePlugin — ${t("panelTitle")}`);
     }
 
     function applyPosition(pos) {
       savedFloatingPos = pos;
-      if (isDockedInSidebar) return;
+      if (dockedTarget) return;
       if (!pos) {
         root.style.left = "";
         root.style.top = "";
@@ -547,7 +644,7 @@
     let dragState = null;
     pill.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
-      if (isDockedInSidebar) {
+      if (dockedTarget) {
         dragState = {
           pointerId: e.pointerId,
           startX: e.clientX,
@@ -608,7 +705,7 @@
     pill.addEventListener("pointercancel", (e) => finishPointer(e, true));
 
     pill.addEventListener("dblclick", (e) => {
-      if (isDockedInSidebar) return;
+      if (dockedTarget) return;
       e.preventDefault();
       applyPosition(null);
       try {
@@ -706,6 +803,7 @@
               <select class="t3-hud-select" data-action="select-hud-mode" aria-label="${escapeHtml(t("displayModeLabel"))}">
                 <option value="floating"${currentHudMode === "floating" ? " selected" : ""}>${escapeHtml(t("modeFloating"))}</option>
                 <option value="sidebar"${currentHudMode === "sidebar" ? " selected" : ""}>${escapeHtml(t("modeSidebar"))}</option>
+                <option value="thread-details"${currentHudMode === "thread-details" ? " selected" : ""}>${escapeHtml(t("modeThreadDetails"))}</option>
               </select>
             </div>
           </div>
@@ -789,7 +887,7 @@
     function render(opts = {}) {
       lastRenderAtMs = typeof performance !== "undefined" ? performance.now() : Date.now();
       const forcePanelMount = Boolean(opts.forcePanelMount);
-      if (isDockedInSidebar && !root.isConnected) {
+      if (dockedTarget && !root.isConnected) {
         syncHostAttachment();
       }
       renderPill();

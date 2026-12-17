@@ -199,9 +199,14 @@ describe("T3CodePlugin Host", () => {
     assert.deepEqual(modes, ["sidebar"]);
     assert.ok(hudReasons.includes("mode"));
 
+    // Switch to thread-details mode
+    host.setHudMode("thread-details");
+    assert.equal(host.getHudMode(), "thread-details");
+    assert.deepEqual(modes, ["sidebar", "thread-details"]);
+
     // Persists across fresh host reload
     const host2 = createPluginHost({ storage, windowObj: null, documentObj: null });
-    assert.equal(host2.getHudMode(), "sidebar");
+    assert.equal(host2.getHudMode(), "thread-details");
   });
 
   it("pre-parses relevant inbound frames once and skips parsing irrelevant noise frames", () => {

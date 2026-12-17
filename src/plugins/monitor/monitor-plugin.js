@@ -135,9 +135,10 @@
       pillShowToolsDesc: "Display active/total tool duration in the pill",
       sectionGeneral: "General",
       displayModeLabel: "Display Position",
-      displayModeDesc: "Keep as a floating pill or dock inside T3 Code's sidebar",
+      displayModeDesc: "Floating pill, left sidebar, or thread details card",
       modeFloating: "Floating Pill",
       modeSidebar: "Docked in Sidebar",
+      modeThreadDetails: "Thread Details",
       languageLabel: "Language",
       languageDesc: "Syncs automatically with T3 Code",
       followT3: "Follow T3 ({locale})",
@@ -247,9 +248,10 @@
       pillShowToolsDesc: "在悬浮条中展示当前工具运行与累计耗时",
       sectionGeneral: "通用",
       displayModeLabel: "展示位置",
-      displayModeDesc: "悬浮在页面上，或融合进 T3 Code 左侧边栏底部",
+      displayModeDesc: "悬浮胶囊、左侧边栏底部，或融合进右侧会话详情卡片",
       modeFloating: "悬浮胶囊",
       modeSidebar: "融合侧边栏",
+      modeThreadDetails: "融合会话详情",
       languageLabel: "界面语言",
       languageDesc: "默认自动跟随 T3 Code 语言",
       followT3: "跟随 T3 ({locale})",
@@ -359,9 +361,10 @@
       pillShowToolsDesc: "在懸浮條中顯示目前工具執行與累計耗時",
       sectionGeneral: "一般",
       displayModeLabel: "顯示位置",
-      displayModeDesc: "懸浮於畫面之上，或融合至 T3 Code 左側邊欄底部",
+      displayModeDesc: "懸浮膠囊、左側邊欄底部，或融合至右側對話詳情卡片",
       modeFloating: "懸浮膠囊",
       modeSidebar: "融合側邊欄",
+      modeThreadDetails: "融合對話詳情",
       languageLabel: "介面語言",
       languageDesc: "預設自動跟隨 T3 Code 語言",
       followT3: "跟隨 T3 ({locale})",
@@ -471,9 +474,10 @@
       pillShowToolsDesc: "実行中/合計のツール時間をピルに表示",
       sectionGeneral: "一般",
       displayModeLabel: "表示位置",
-      displayModeDesc: "フローティング表示、または T3 Code サイドバーに統合",
+      displayModeDesc: "フローティング、左サイドバー、またはスレッド詳細カードに統合",
       modeFloating: "フローティング",
       modeSidebar: "サイドバー統合",
+      modeThreadDetails: "スレッド詳細に統合",
       languageLabel: "表示言語",
       languageDesc: "T3 Code の言語設定に自動追従",
       followT3: "T3 に合わせる ({locale})",
@@ -583,9 +587,10 @@
       pillShowToolsDesc: "실행 중/누적 도구 시간을 바에 표시",
       sectionGeneral: "일반",
       displayModeLabel: "표시 위치",
-      displayModeDesc: "플로팅 바로 띄우거나 T3 Code 사이드바에 통합",
+      displayModeDesc: "플로팅 바, 왼쪽 사이드바 또는 스레드 세부정보 카드에 통합",
       modeFloating: "플로팅 바",
       modeSidebar: "사이드바 통합",
+      modeThreadDetails: "스레드 세부정보 통합",
       languageLabel: "언어",
       languageDesc: "T3 Code 언어 설정을 자동으로 따름",
       followT3: "T3 설정 따름 ({locale})",
@@ -1715,6 +1720,7 @@
                       <select class="t3-hud-select" data-action="select-hud-mode" aria-label="${escapeHtml(t("displayModeLabel"))}">
                         <option value="floating"${currentHudMode === "floating" ? " selected" : ""}>${escapeHtml(t("modeFloating"))}</option>
                         <option value="sidebar"${currentHudMode === "sidebar" ? " selected" : ""}>${escapeHtml(t("modeSidebar"))}</option>
+                        <option value="thread-details"${currentHudMode === "thread-details" ? " selected" : ""}>${escapeHtml(t("modeThreadDetails"))}</option>
                       </select>
                     </div>
                   </div>

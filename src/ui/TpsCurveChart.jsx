@@ -25,31 +25,17 @@ function buildSmoothCurvePath(coords, minY, maxY, tension = 0.22) {
     const p2 = coords[i + 1];
     const p3 = coords[Math.min(n - 1, i + 2)];
 
-    const cp1x = p1.x + (p2.x - p0.x) * tension;
+    const minX = Math.min(p1.x, p2.x);
+    const maxX = Math.max(p1.x, p2.x);
+    const cp1x = Math.max(minX, Math.min(maxX, p1.x + (p2.x - p0.x) * tension));
     const cp1y = clampY(p1.y + (p2.y - p0.y) * tension);
-    const cp2x = p2.x - (p3.x - p1.x) * tension;
+    const cp2x = Math.max(minX, Math.min(maxX, p2.x - (p3.x - p1.x) * tension));
     const cp2y = clampY(p2.y - (p3.y - p1.y) * tension);
 
     d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
   }
 
   return d;
-}
-
-function smoothSeriesPoints(series) {
-  if (!Array.isArray(series) || series.length <= 2) return series || [];
-  const out = series.map((pt) => ({ ...pt }));
-  if (out.length >= 4) {
-    const nextTps = out.map((p) => p.tps);
-    for (let i = 1; i < out.length - 1; i++) {
-      if (out[i].phase === "tool" && out[i].tps <= 0.1) continue;
-      nextTps[i] = out[i - 1].tps * 0.2 + out[i].tps * 0.6 + out[i + 1].tps * 0.2;
-    }
-    for (let i = 1; i < out.length - 1; i++) {
-      out[i].tps = Number(nextTps[i].toFixed(1));
-    }
-  }
-  return out;
 }
 
 function formatSec(sec) {
@@ -97,33 +83,26 @@ export function TpsCurveChart({
   const chart = useMemo(() => {
     if (!Array.isArray(series) || series.length === 0) return null;
 
-    // Preserve true peak across raw series for Y-axis peak label
-    let rawPeak = avgTps || 0;
+    // Preserve true peak across raw series for Y-axis peak label (no redundant double-smoothing)
+    let peakTps = avgTps || 0;
     for (let i = 0; i < series.length; i++) {
-      if (series[i].tps > rawPeak) rawPeak = series[i].tps;
+      if (series[i].tps > peakTps) peakTps = series[i].tps;
     }
 
-    const smoothed = smoothSeriesPoints(series);
-    const minSec = Math.max(0, smoothed[0].elapsedSec || 0);
-    const maxSec = Math.max(minSec + 0.5, smoothed[smoothed.length - 1].elapsedSec || minSec + 0.5);
+    const minSec = Math.max(0, series[0].elapsedSec || 0);
+    const maxSec = Math.max(minSec + 0.5, series[series.length - 1].elapsedSec || minSec + 0.5);
     const spanSec = Math.max(0.5, maxSec - minSec);
-    let smoothedPeak = rawPeak;
-    for (let i = 0; i < smoothed.length; i++) {
-      if (smoothed[i].tps > smoothedPeak) smoothedPeak = smoothed[i].tps;
-    }
-
-    const peakTps = Math.max(rawPeak, smoothedPeak);
     const yMax = Math.max(10, peakTps * 1.12);
     const baselineY = padTop + plotH;
     const peakY = padTop + (1 - Math.max(0, Math.min(1, peakTps / yMax))) * plotH;
 
-    const coords = smoothed.map((pt, idx) => {
+    const coords = series.map((pt, idx) => {
       const ratioX =
-        smoothed.length === 1
+        series.length === 1
           ? 0.5
           : spanSec > 0
             ? Math.max(0, Math.min(1, (pt.elapsedSec - minSec) / spanSec))
-            : idx / (smoothed.length - 1);
+            : idx / (series.length - 1);
       const ratioY = Math.max(0, Math.min(1, pt.tps / yMax));
       return {
         x: padX + ratioX * plotW,

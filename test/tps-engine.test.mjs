@@ -459,4 +459,74 @@ describe("TpsStore end-to-end RPC flow", () => {
     // Side chat retains its own independent token count
     assert.equal(sideSummary.currentTurn.outputTokens, 150);
   });
+
+  it("avoids fake 0s ramp when joining mid-turn and keeps series strictly monotonic on out-of-order timestamps", () => {
+    const turnStart = Date.parse("2026-12-16T14:00:00.000Z");
+    let clock = turnStart + 115000; // Reloaded 115s into a running turn
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-mid",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-mid" },
+      })
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-mid",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-mid",
+                threadId: "thread-mid",
+                ordinal: 1,
+                status: "running",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(turnStart).toISOString(),
+              },
+            },
+          },
+        ],
+      })
+    );
+
+    // Emit live chunks starting at +115s, including an out-of-order timestamp (+114s after +116s)
+    const offsets = [115000, 116000, 114000, 117000, 118000];
+    offsets.forEach((off, idx) => {
+      clock = Math.max(clock, turnStart + off);
+      store.handleInboundMessage(
+        JSON.stringify({
+          _tag: "Chunk",
+          requestId: "req-mid",
+          values: [
+            {
+              kind: "text-delta",
+              sequence: idx + 2,
+              target: "message",
+              id: "m-mid",
+              chunk: "x".repeat(200),
+              occurredAt: new Date(turnStart + off).toISOString(),
+            },
+          ],
+        })
+      );
+    });
+
+    const summary = store.getThreadSummary("thread-mid");
+    const pts = summary.currentTurn.tpsSeries;
+    assert.ok(pts.length >= 2);
+    // Must NOT connect back to 0s when joined 115s into the turn
+    assert.ok(pts[0].elapsedSec >= 110);
+    // Strictly increasing X-axis (no backward hook)
+    for (let i = 1; i < pts.length; i++) {
+      assert.ok(pts[i].elapsedSec > pts[i - 1].elapsedSec);
+    }
+  });
 });

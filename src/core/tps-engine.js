@@ -285,8 +285,11 @@
           : 1;
 
       const points = [];
-      const firstAt = Math.max(startMs, firstTokenAtMs ?? rawBins[0].atMs);
-      if (!turn.seriesTrimmed && firstAt - startMs >= 200) {
+      const firstBinAt = Math.max(startMs, rawBins[0].atMs);
+      const joinedMidTurn =
+        firstBinAt - startMs > 12000 ||
+        (firstTokenAtMs !== null && firstBinAt - firstTokenAtMs > 3000);
+      if (!turn.seriesTrimmed && !joinedMidTurn && firstBinAt - startMs >= 200) {
         points.push({
           elapsedSec: 0,
           tps: 0,
@@ -296,17 +299,20 @@
       }
 
       const rawRates = rawBins.map((bin, idx) => {
-        const prevAt = idx > 0 ? rawBins[idx - 1].atMs : Math.max(startMs, bin.atMs - bucketMs);
-        const spanMs = Math.max(bucketMs * 0.6, Math.min(bucketMs * 2.2, bin.atMs - prevAt || bucketMs));
+        const isLiveTail = isRunning && idx === rawBins.length - 1;
+        const binStartMs = bin.bucketId * bucketMs;
+        const spanMs = isLiveTail
+          ? Math.max(200, Math.min(bucketMs, Math.max(endMs, bin.atMs) - binStartMs))
+          : bucketMs;
         return (bin.tokens * scale) / (spanMs / 1000);
       });
 
-      // Gentle 3-point weighted smoothing (0.25, 0.5, 0.25) to preserve shape while avoiding jitter
+      // Light 3-point smoothing (0.2, 0.6, 0.2) to reduce single-bucket jitter while preserving peaks
       for (let i = 0; i < rawBins.length; i++) {
         const bin = rawBins[i];
         const prevRate = i > 0 ? rawRates[i - 1] : rawRates[i];
         const nextRate = i < rawBins.length - 1 ? rawRates[i + 1] : rawRates[i];
-        const smoothed = prevRate * 0.25 + rawRates[i] * 0.5 + nextRate * 0.25;
+        const smoothed = prevRate * 0.2 + rawRates[i] * 0.6 + nextRate * 0.2;
         const clampedAt = Math.max(startMs, Math.min(endMs, bin.atMs));
         points.push({
           elapsedSec: Number(((clampedAt - startMs) / 1000).toFixed(2)),
@@ -344,22 +350,35 @@
         });
       }
 
+      // Guarantee strictly monotonic X-axis order (prevents any backwards Bezier hook)
+      points.sort((a, b) => a.elapsedSec - b.elapsedSec);
+      const monotonic = [];
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        if (monotonic.length > 0 && pt.elapsedSec - monotonic[monotonic.length - 1].elapsedSec < 0.01) {
+          monotonic[monotonic.length - 1] = pt;
+        } else {
+          monotonic.push(pt);
+        }
+      }
+
       // Ensure at least 2 points so SVG draws a smooth line cleanly
-      if (points.length === 1) {
-        const only = points[0];
-        points.unshift({
-          elapsedSec: 0,
-          tps: only.elapsedSec > 0.25 ? 0 : only.tps,
-          cumulativeTokens: 0,
+      if (monotonic.length === 1) {
+        const only = monotonic[0];
+        const anchorSec = joinedMidTurn ? Math.max(0, Number((only.elapsedSec - 0.5).toFixed(2))) : 0;
+        monotonic.unshift({
+          elapsedSec: anchorSec,
+          tps: !joinedMidTurn && only.elapsedSec > 0.25 ? 0 : only.tps,
+          cumulativeTokens: joinedMidTurn ? only.cumulativeTokens : 0,
           phase: "gen",
         });
       }
 
-      if (points.length > SERIES_MAX_BINS) {
-        return points.slice(points.length - SERIES_MAX_BINS);
+      if (monotonic.length > SERIES_MAX_BINS) {
+        return monotonic.slice(monotonic.length - SERIES_MAX_BINS);
       }
 
-      return points;
+      return monotonic;
     }
 
     // Historical / snapshot fallback: synthesize a clean curve from genTps, TTFT, and tool intervals
@@ -572,9 +591,9 @@
       }
     }
 
-    // Prefer genTps for completed turns; for running turns use genTps or rollingTps
+    // Prefer real-time rollingTps during active generation; genTps once completed
     const displayTps = isRunning
-      ? (activeToolCount > 0 ? genTps : rollingTps > 0 && tokenSource === "textDeltaEstimate" ? rollingTps : genTps || rollingTps)
+      ? (activeToolCount > 0 ? genTps : rollingTps > 0 ? rollingTps : genTps)
       : genTps;
 
     // Normalize up to 12 recent sparkline bins (15..100%)
@@ -1036,14 +1055,14 @@
           bins.splice(0, bins.length - SPARK_MAX_BINS);
         }
       }
-      // Maintain rolling FIFO time-series window (drops oldest once > SERIES_MAX_BINS)
+      // Maintain rolling FIFO time-series window (monotonic buckets; drops oldest once > SERIES_MAX_BINS)
       const sBucketMs = turn.seriesBucketMs || SERIES_BASE_BUCKET_MS;
       const sBucketId = Math.floor(atMs / sBucketMs);
       const sBins = turn.seriesBins;
-      if (sBins.length > 0 && sBins[sBins.length - 1].bucketId === sBucketId) {
+      if (sBins.length > 0 && sBucketId <= sBins[sBins.length - 1].bucketId) {
         const last = sBins[sBins.length - 1];
         last.tokens += est;
-        last.atMs = atMs;
+        last.atMs = Math.max(last.atMs, atMs);
         last.cumulativeTokens = turn.estimatedTokens;
       } else {
         sBins.push({

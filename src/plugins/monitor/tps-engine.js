@@ -42,6 +42,8 @@
   const STORAGE_KEY = "t3code-tps:model-history:v1";
   const MAX_HISTORY_TURNS = 200;
   const ROLLING_WINDOW_MS = 3000;
+  const SPARK_BUCKET_MS = 350;
+  const SPARK_MAX_BINS = 12;
 
   function parseTimestampMs(value) {
     if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -389,6 +391,21 @@
       ? (activeToolCount > 0 ? genTps : rollingTps > 0 && tokenSource === "textDeltaEstimate" ? rollingTps : genTps || rollingTps)
       : genTps;
 
+    // Normalize up to 12 recent sparkline bins (15..100%)
+    let sparkBars = null;
+    if (Array.isArray(turn.sparkBins) && turn.sparkBins.length > 0) {
+      let maxTok = 0;
+      for (let i = 0; i < turn.sparkBins.length; i++) {
+        if (turn.sparkBins[i].tokens > maxTok) maxTok = turn.sparkBins[i].tokens;
+      }
+      if (maxTok > 0) {
+        sparkBars = new Array(turn.sparkBins.length);
+        for (let i = 0; i < turn.sparkBins.length; i++) {
+          sparkBars[i] = Math.max(18, Math.min(100, Math.round((turn.sparkBins[i].tokens / maxTok) * 100)));
+        }
+      }
+    }
+
     return {
       turnId: turn.id,
       threadId: turn.threadId,
@@ -416,6 +433,7 @@
       wallTps,
       rollingTps,
       displayTps,
+      sparkBars,
       startedAtMs: startMs,
       firstTokenAtMs,
       completedAtMs: isRunning ? null : endMs,
@@ -576,6 +594,7 @@
           lastSeenUsageUpdatedAt: null,
           samples: [],
           samplesHead: 0,
+          sparkBins: [],
           firstTokenAtMs: null,
           firstSeenAtMs: nowMs,
           lastUpdatedAtMs: nowMs,
@@ -804,6 +823,17 @@
       }
       turn.estimatedTokens += est;
       turn.samples.push({ atMs, tokens: est });
+      // Maintain O(1) 12-bin live pulse sparkline
+      const bucketId = Math.floor(atMs / SPARK_BUCKET_MS);
+      const bins = turn.sparkBins;
+      if (bins.length > 0 && bins[bins.length - 1].bucketId === bucketId) {
+        bins[bins.length - 1].tokens += est;
+      } else {
+        bins.push({ bucketId, tokens: est });
+        if (bins.length > SPARK_MAX_BINS) {
+          bins.splice(0, bins.length - SPARK_MAX_BINS);
+        }
+      }
       // Amortized O(1) prune of samples older than 2x rolling window
       const pruneCutoff = atMs - ROLLING_WINDOW_MS * 2;
       while (turn.samplesHead < turn.samples.length && turn.samples[turn.samplesHead].atMs < pruneCutoff) {

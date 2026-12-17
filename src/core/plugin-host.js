@@ -218,6 +218,7 @@
     const hudListeners = new Set();
     const hudTabs = new Map();
     const pillSegments = new Map();
+    const dockedWidgets = new Map();
     const plugins = new Map();
     const knownThreads = new Set();
 
@@ -478,6 +479,31 @@
       );
     }
 
+    function registerDockedWidget(def) {
+      if (!def || typeof def.id !== "string" || !def.id.trim()) {
+        throw new Error("Docked widget definition must include a non-empty string `id`.");
+      }
+      const entry = {
+        order: 100,
+        ...def,
+        id: def.id.trim(),
+      };
+      dockedWidgets.set(entry.id, entry);
+      notifyHud("docked");
+      return () => {
+        if (dockedWidgets.get(entry.id) === entry) {
+          dockedWidgets.delete(entry.id);
+          notifyHud("docked");
+        }
+      };
+    }
+
+    function listDockedWidgets() {
+      return [...dockedWidgets.values()].sort(
+        (a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id)
+      );
+    }
+
     function requestHudRender() {
       notifyHud("render");
     }
@@ -710,6 +736,14 @@
           disposers.push(unsub);
           return unsub;
         },
+        registerDockedWidget(def) {
+          const unsub = registerDockedWidget({
+            pluginId: record.def.id,
+            ...def,
+          });
+          disposers.push(unsub);
+          return unsub;
+        },
         requestHudRender,
       };
 
@@ -849,6 +883,8 @@
       listHudTabs,
       registerPillSegment,
       listPillSegments,
+      registerDockedWidget,
+      listDockedWidgets,
       requestHudRender,
       subscribeHud,
       installWebSocketTap,

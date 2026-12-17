@@ -264,6 +264,17 @@ describe("Unified T3 Monitor plugin dynamic module toggles", () => {
     assert.notEqual(ana3, ana1);
     assert.equal(ana3.threadTotals.toolCalls, 21);
 
+    // Docked widget (Scheme B: Live Pulse & Split Strip) renders sparkline, split bar, and model
+    const dockedWidgets = host.listDockedWidgets();
+    assert.equal(dockedWidgets.length, 1);
+    assert.equal(dockedWidgets[0].id, "monitor-pulse");
+    const dockedHtml = dockedWidgets[0].render({ target: "thread-details" });
+    assert.ok(dockedHtml.includes("t3-dock-b-spark"));
+    assert.ok(dockedHtml.includes("t3-dock-b-stack"));
+    assert.ok(dockedHtml.includes("claude-opus-4-6"));
+    assert.ok(dockedHtml.includes("tok/s"));
+
     host.setEnabled("monitor", false);
+    assert.equal(host.listDockedWidgets().length, 0);
   });
 });

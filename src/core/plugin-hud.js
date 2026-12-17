@@ -847,6 +847,32 @@
     }
 
     function renderPill() {
+      // When docked in sidebar or thread details, render registered multi-row docked widgets
+      if (dockedTarget && typeof Host.listDockedWidgets === "function") {
+        const widgets = Host.listDockedWidgets();
+        const widgetParts = [];
+        for (const w of widgets) {
+          try {
+            const html = typeof w.render === "function" ? w.render({ target: dockedTarget }) : "";
+            if (typeof html === "string" && html.trim()) {
+              widgetParts.push(html);
+            }
+          } catch {
+            // Isolate docked widget rendering errors
+          }
+        }
+        if (widgetParts.length > 0) {
+          root.classList.add("has-docked-widget");
+          const nextDockedHtml = widgetParts.join("");
+          if (nextDockedHtml !== lastPillHtml) {
+            pillContent.innerHTML = nextDockedHtml;
+            lastPillHtml = nextDockedHtml;
+          }
+          return;
+        }
+      }
+
+      root.classList.remove("has-docked-widget");
       const segments = Host.listPillSegments();
       let topStatus = "idle";
       const htmlParts = [];

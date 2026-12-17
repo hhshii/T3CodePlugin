@@ -210,6 +210,209 @@
   transform: translate3d(2px, 0, 0);
 }
 
+/* Rich multi-row docked card (Scheme B: Live Pulse & Split Strip) */
+#t3-hud-root.has-docked-widget > .t3-hud-pill > .t3-hud-dot,
+#t3-hud-root.has-docked-widget > .t3-hud-pill > .t3-hud-sidebar-chevron {
+  display: none;
+}
+
+#t3-hud-root.has-docked-widget .t3-hud-pill {
+  padding: 9px 10px;
+  white-space: normal;
+  text-align: left;
+  align-items: stretch;
+}
+
+#t3-hud-root.has-docked-widget .t3-hud-pill-content {
+  display: block;
+  width: 100%;
+  font-size: 12px;
+}
+
+.t3-dock-b {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.t3-dock-b-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.t3-dock-b-speed-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.t3-dock-b-speed-row .t3-hud-dot {
+  align-self: center;
+}
+
+.t3-dock-b-speed {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--foreground, #18181b);
+}
+
+.t3-dock-b-unit {
+  font-size: 10.5px;
+  color: var(--muted-foreground, #71717a);
+}
+
+.t3-dock-b-hero-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.t3-dock-b-chevron {
+  font-size: 14px;
+  line-height: 1;
+  color: var(--muted-foreground, #71717a);
+  opacity: 0.7;
+  transition: transform 160ms var(--t3-hud-ease-out), opacity 140ms ease;
+}
+
+.t3-hud-pill[aria-expanded="true"] .t3-dock-b-chevron {
+  opacity: 1;
+  transform: translate3d(2px, 0, 0);
+}
+
+.t3-dock-b-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 2.5px;
+  height: 22px;
+  padding: 3px 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--muted, var(--foreground, #18181b)) 50%, transparent);
+}
+
+.t3-dock-b-bar {
+  flex: 1;
+  min-height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, #10b981 66%, transparent);
+  transition: height 160ms var(--t3-hud-ease-out), background-color 160ms ease;
+}
+
+.t3-dock-b-bar.is-last {
+  background: #10b981;
+}
+
+.t3-dock-b-bar.is-tool {
+  background: color-mix(in srgb, #f59e0b 78%, transparent);
+}
+
+.t3-dock-b-bar.is-human {
+  background: color-mix(in srgb, #8b5cf6 78%, transparent);
+}
+
+.t3-dock-b-bar.is-idle {
+  background: color-mix(in srgb, var(--muted-foreground, #71717a) 26%, transparent);
+}
+
+.t3-dock-b-split {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.t3-dock-b-stack {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--muted-foreground, #71717a) 16%, transparent);
+  gap: 1px;
+}
+
+.t3-dock-b-stack-seg {
+  display: block;
+  height: 100%;
+  min-width: 0;
+  transition: width 180ms var(--t3-hud-ease-out);
+}
+
+.t3-dock-b-stack-seg.is-model {
+  background: #10b981;
+}
+
+.t3-dock-b-stack-seg.is-tool {
+  background: #f59e0b;
+}
+
+.t3-dock-b-stack-seg.is-human {
+  background: #8b5cf6;
+}
+
+.t3-dock-b-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--muted-foreground, #71717a);
+}
+
+.t3-dock-b-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.t3-dock-b-swatch {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  margin-right: 3px;
+  vertical-align: middle;
+}
+
+.t3-dock-b-swatch.is-model { background: #10b981; }
+.t3-dock-b-swatch.is-tool { background: #f59e0b; }
+.t3-dock-b-swatch.is-human { background: #8b5cf6; }
+
+.t3-dock-b-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--t3-hud-hairline) 60%, transparent);
+  font-size: 10.5px;
+  color: var(--muted-foreground, #71717a);
+}
+
+.t3-dock-b-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+
+.t3-dock-b-summary {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.t3-hud-badge.is-running {
+  background: color-mix(in srgb, #10b981 16%, transparent);
+  color: #10b981;
+}
+
 #t3-hud-root.t3-hud-hidden {
   opacity: 0;
   visibility: hidden;

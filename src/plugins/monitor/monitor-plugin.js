@@ -43,6 +43,10 @@
       badgeWaiting: "waiting",
       badgeTool: "tool",
       badgeEst: "est",
+      badgeStreaming: "live",
+      badgeDone: "done",
+      badgeIdle: "idle",
+      dockedIdleHint: "Send a message to monitor",
       emptyThread: "Send a message or open a thread to view TPS metrics.",
       emptyModels: "Completed turns will be aggregated here by model.",
       genSpeed: "Gen Speed",
@@ -158,6 +162,10 @@
       badgeWaiting: "等待首字",
       badgeTool: "工具中",
       badgeEst: "估算",
+      badgeStreaming: "生成中",
+      badgeDone: "已完成",
+      badgeIdle: "待机",
+      dockedIdleHint: "发送消息后实时监控",
       emptyThread: "发送消息或打开会话后即可查看 TPS 指标。",
       emptyModels: "已完成的轮次将按模型聚合显示在这里。",
       genSpeed: "纯生成速度",
@@ -271,6 +279,10 @@
       badgeWaiting: "等待首字",
       badgeTool: "工具中",
       badgeEst: "估算",
+      badgeStreaming: "生成中",
+      badgeDone: "已完成",
+      badgeIdle: "待機",
+      dockedIdleHint: "傳送訊息後即時監控",
       emptyThread: "傳送訊息或開啟對話後即可檢視 TPS 指標。",
       emptyModels: "已完成的輪次將依模型彙整顯示於此。",
       genSpeed: "純生成速度",
@@ -384,6 +396,10 @@
       badgeWaiting: "待機中",
       badgeTool: "ツール",
       badgeEst: "推定",
+      badgeStreaming: "生成中",
+      badgeDone: "完了",
+      badgeIdle: "待機",
+      dockedIdleHint: "送信するとリアルタイム計測",
       emptyThread: "メッセージを送信するかスレッドを開くと TPS が表示されます。",
       emptyModels: "完了したターンはモデルごとにここへ集計されます。",
       genSpeed: "生成速度",
@@ -497,6 +513,10 @@
       badgeWaiting: "대기 중",
       badgeTool: "도구",
       badgeEst: "추정",
+      badgeStreaming: "생성 중",
+      badgeDone: "완료",
+      badgeIdle: "대기",
+      dockedIdleHint: "메시지를 보내면 실시간 측정",
       emptyThread: "메시지를 보내거나 스레드를 열면 TPS 지표가 표시됩니다.",
       emptyModels: "완료된 턴이 모델별로 여기에 집계됩니다.",
       genSpeed: "생성 속도",
@@ -1594,6 +1614,228 @@
             return `<span class="t3-hud-metric t3-hud-muted">⚙ ${escapeHtml(t("pillStandby"))}</span>`;
           },
         });
+
+        // Scheme B — Live Pulse & Split Strip card for Sidebar & Thread Details docking
+        if (typeof ctx.registerDockedWidget === "function") {
+          ctx.registerDockedWidget({
+            id: "monitor-pulse",
+            order: 10,
+            render() {
+              const tpsEnabled = Boolean(settings.modules.tps);
+              const toolsEnabled = Boolean(settings.modules.toolProfiler);
+
+              if (!tpsEnabled && !toolsEnabled) {
+                return `
+                  <div class="t3-dock-b">
+                    <div class="t3-dock-b-hero">
+                      <span class="t3-dock-b-speed-row">
+                        <span class="t3-hud-dot"></span>
+                        <span class="t3-hud-metric t3-hud-muted" style="font-size:12px">⚙ ${escapeHtml(t("pillStandby"))}</span>
+                      </span>
+                      <span class="t3-dock-b-chevron" aria-hidden="true">›</span>
+                    </div>
+                  </div>
+                `;
+              }
+
+              const tpsSummary = tpsEnabled ? tpsStore.getThreadSummary() : null;
+              const tpsTurn = tpsSummary ? tpsSummary.currentTurn : null;
+              const toolAnalysis = toolsEnabled ? toolStore.getThreadAnalysis() : null;
+              const toolTurn = toolAnalysis ? toolAnalysis.currentTurn : null;
+
+              const isHuman = Boolean(toolTurn && toolTurn.activeHumanCount > 0);
+              const isTool = Boolean(
+                (toolTurn && toolTurn.activeToolCount > 0) || (tpsTurn && tpsTurn.waitingOnTool)
+              );
+              const isRunning = Boolean(
+                (tpsTurn && tpsTurn.isRunning) || (toolTurn && toolTurn.isRunning)
+              );
+
+              const dotCls = isHuman
+                ? "is-human"
+                : isTool
+                  ? "is-tool"
+                  : isRunning
+                    ? "is-running"
+                    : "";
+
+              const badgeText = isHuman
+                ? t("pillHuman")
+                : isTool
+                  ? t("badgeTool")
+                  : tpsTurn && tpsTurn.ttftPending
+                    ? t("badgeWaiting")
+                    : isRunning
+                      ? t("badgeStreaming")
+                      : tpsTurn || toolTurn
+                        ? t("badgeDone")
+                        : t("badgeIdle");
+              const badgeCls = isHuman
+                ? "is-human"
+                : isTool
+                  ? "is-warn"
+                  : isRunning
+                    ? "is-running"
+                    : "";
+
+              // Hero metric (left)
+              let heroLeftHtml;
+              if (tpsEnabled && tpsTurn) {
+                if (tpsTurn.ttftPending) {
+                  heroLeftHtml = `
+                    <span class="t3-dock-b-speed t3-hud-metric">${escapeHtml(TpsEngine.formatTtft(tpsTurn.liveTtftMs))}…</span>
+                    <span class="t3-dock-b-unit t3-hud-metric">TTFT</span>
+                  `;
+                } else {
+                  const prefix = tpsTurn.isEstimated ? "~" : "";
+                  const speedVal =
+                    tpsTurn.displayTps > 0 ? `${prefix}${TpsEngine.formatTps(tpsTurn.displayTps)}` : "--";
+                  heroLeftHtml = `
+                    <span class="t3-dock-b-speed t3-hud-metric">${escapeHtml(speedVal)}</span>
+                    <span class="t3-dock-b-unit t3-hud-metric">tok/s</span>
+                  `;
+                }
+              } else if (toolsEnabled && toolTurn) {
+                heroLeftHtml = `
+                  <span class="t3-dock-b-speed t3-hud-metric">${escapeHtml(ToolEngine.formatDuration(toolTurn.toolExecMs))}</span>
+                  <span class="t3-dock-b-unit t3-hud-metric">${escapeHtml(t("pillCalls", { count: toolTurn.toolCallCount }))}</span>
+                `;
+              } else {
+                heroLeftHtml = `
+                  <span class="t3-dock-b-speed t3-hud-metric t3-hud-muted">--</span>
+                  <span class="t3-dock-b-unit t3-hud-metric">tok/s</span>
+                `;
+              }
+
+              // 12-bar pulse sparkline
+              const BAR_COUNT = 12;
+              let heights;
+              if (tpsTurn && Array.isArray(tpsTurn.sparkBars) && tpsTurn.sparkBars.length > 0) {
+                const src = tpsTurn.sparkBars;
+                heights = new Array(BAR_COUNT);
+                const pad = BAR_COUNT - src.length;
+                for (let i = 0; i < BAR_COUNT; i++) {
+                  heights[i] = i < pad ? 16 : src[i - pad];
+                }
+              } else if (tpsTurn && tpsTurn.displayTps > 0) {
+                const base = Math.max(24, Math.min(86, Math.round(tpsTurn.displayTps * 0.75)));
+                heights = [
+                  Math.max(18, base - 16),
+                  Math.max(20, base - 8),
+                  base,
+                  Math.min(96, base + 8),
+                  Math.min(94, base + 4),
+                  Math.max(22, base - 4),
+                  Math.min(98, base + 10),
+                  Math.min(95, base + 6),
+                  base,
+                  Math.min(96, base + 8),
+                  Math.min(92, base + 3),
+                  base,
+                ];
+              } else {
+                heights = [16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16];
+              }
+
+              const sparkHtml = heights
+                .map((h, i) => {
+                  let cls = "";
+                  if (isHuman && i >= 6) cls = " is-human";
+                  else if (isTool && i >= 6) cls = " is-tool";
+                  else if (isRunning && i === BAR_COUNT - 1) cls = " is-last";
+                  else if (!tpsTurn && !toolTurn) cls = " is-idle";
+                  return `<span class="t3-dock-b-bar${cls}" style="height:${h}%"></span>`;
+                })
+                .join("");
+
+              // Model / Tool / Human time split bar
+              let modelPct = 100;
+              let toolPct = 0;
+              let humanPct = 0;
+              if (toolTurn && toolTurn.wallMs > 0) {
+                modelPct = Math.round(toolTurn.modelPct);
+                toolPct = Math.round(toolTurn.toolPct);
+                humanPct = Math.round(toolTurn.humanPct);
+              } else if (tpsTurn && tpsTurn.wallMs > 0) {
+                toolPct = Math.round((tpsTurn.toolWaitMs / tpsTurn.wallMs) * 100);
+                modelPct = Math.max(0, 100 - toolPct);
+              } else {
+                modelPct = 0;
+              }
+
+              const ttftText =
+                tpsTurn && tpsTurn.liveTtftMs !== null
+                  ? `TTFT ${TpsEngine.formatTtft(tpsTurn.liveTtftMs)}`
+                  : "";
+
+              const legendHtml =
+                modelPct === 0 && toolPct === 0 && humanPct === 0
+                  ? `<span class="t3-hud-muted">${escapeHtml(t("dockedIdleHint"))}</span>`
+                  : `
+                    <span class="t3-dock-b-legend t3-hud-metric">
+                      <span><span class="t3-dock-b-swatch is-model"></span>${modelPct}%</span>
+                      <span><span class="t3-dock-b-swatch is-tool"></span>${toolPct}%</span>
+                      ${humanPct > 0 ? `<span><span class="t3-dock-b-swatch is-human"></span>${humanPct}%</span>` : ""}
+                    </span>
+                  `;
+
+              // Footer meta strip: model name + tokens + tool count/duration
+              const modelName =
+                (tpsTurn && tpsTurn.model) ||
+                (toolTurn && toolTurn.model ? TpsEngine.formatModelName(toolTurn.model) : "") ||
+                t("pluginTitle");
+
+              const rightMetaParts = [];
+              if (tpsEnabled && tpsTurn && tpsTurn.outputTokens > 0) {
+                const tokPrefix = tpsTurn.isEstimated ? "~" : "";
+                rightMetaParts.push(`${tokPrefix}${TpsEngine.formatTokens(tpsTurn.outputTokens)} tok`);
+              }
+              if (toolsEnabled && toolTurn && (toolTurn.toolCallCount > 0 || toolTurn.humanWaitCount > 0)) {
+                if (toolTurn.activeToolCount > 0) {
+                  rightMetaParts.push(
+                    `${t("pillRunning", { count: toolTurn.activeToolCount })} · ${ToolEngine.formatDuration(toolTurn.toolExecMs)}`
+                  );
+                } else {
+                  rightMetaParts.push(
+                    `${t("pillCalls", { count: toolTurn.toolCallCount })} · ${ToolEngine.formatDuration(toolTurn.toolExecMs)}`
+                  );
+                }
+              }
+              const rightMeta = rightMetaParts.join(" · ");
+
+              return `
+                <div class="t3-dock-b">
+                  <div class="t3-dock-b-hero">
+                    <span class="t3-dock-b-speed-row">
+                      <span class="t3-hud-dot ${dotCls}"></span>
+                      ${heroLeftHtml}
+                    </span>
+                    <span class="t3-dock-b-hero-right">
+                      <span class="t3-hud-badge ${badgeCls}">${escapeHtml(badgeText)}</span>
+                      <span class="t3-dock-b-chevron" aria-hidden="true">›</span>
+                    </span>
+                  </div>
+                  <div class="t3-dock-b-spark" aria-hidden="true">${sparkHtml}</div>
+                  <div class="t3-dock-b-split">
+                    <div class="t3-dock-b-stack">
+                      <span class="t3-dock-b-stack-seg is-model" style="width:${modelPct}%"></span>
+                      <span class="t3-dock-b-stack-seg is-tool" style="width:${toolPct}%"></span>
+                      <span class="t3-dock-b-stack-seg is-human" style="width:${humanPct}%"></span>
+                    </div>
+                    <div class="t3-dock-b-meta-row">
+                      ${legendHtml}
+                      ${ttftText ? `<span class="t3-hud-metric t3-hud-muted">${escapeHtml(ttftText)}</span>` : ""}
+                    </div>
+                  </div>
+                  <div class="t3-dock-b-foot t3-hud-metric">
+                    <span class="t3-dock-b-model" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
+                    ${rightMeta ? `<span class="t3-dock-b-summary">${escapeHtml(rightMeta)}</span>` : ""}
+                  </div>
+                </div>
+              `;
+            },
+          });
+        }
 
         let lastSettingsSig = "";
         ctx.registerHudTab({

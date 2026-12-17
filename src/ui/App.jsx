@@ -306,7 +306,6 @@ export function App({ host, engine, store }) {
             const hostEl = document.createElement("span");
             hostEl.setAttribute("data-t3p-mount", "model-inline");
             hostEl.className = "t3p-inline-host";
-            hostEl.style.display = "none";
             pickerEl.insertAdjacentElement("beforebegin", hostEl);
             map.set(pickerEl, {
               key,
@@ -373,17 +372,7 @@ export function App({ host, engine, store }) {
     const summary = store.getThreadSummary(threadId);
     const turn = summary.currentTurn;
     const isSettingsOpen = openSettingsKey === mount.key;
-    const hasContent =
-      Boolean(turn && turn.isRunning && (turn.displayTps > 0 || turn.ttftPending)) ||
-      isSettingsOpen;
-    return { mount, threadId, turn, isSettingsOpen, hasContent };
-  });
-
-  // Toggle each inline mount's DOM visibility independently (0px width & 0px gap when idle)
-  useEffect(() => {
-    for (const item of resolvedInline) {
-      item.mount.hostEl.style.display = item.hasContent ? "inline-flex" : "none";
-    }
+    return { mount, threadId, turn, isSettingsOpen };
   });
 
   // Live 180ms tick while ANY mounted thread (main or side chat) is actively generating

@@ -1,12 +1,13 @@
 import React from "react";
+import { Activity } from "lucide-react";
 import { SettingsPopover } from "./SettingsPopover.jsx";
 
 /**
- * Mode 1: Ultra-minimal live TPS readout placed right beside T3 Code's
+ * Mode 1: Minimal inline TPS readout placed to the left of T3 Code's
  * Model Selector (`[data-chat-provider-model-picker]`).
  *
- * Strictly renders ONLY when real-time generation is active; hidden (null)
- * when idle so the composer stays completely clean.
+ * Shows a subtle icon + "-" when idle so settings stay 1-click accessible,
+ * and switches to live tok/s (with pulsing status dot) while generating.
  */
 export function ModelInlineBadge({
   turn,
@@ -25,12 +26,8 @@ export function ModelInlineBadge({
   const isLive = Boolean(turn && turn.isRunning);
   const hasLiveReadout = isLive && (turn.displayTps > 0 || turn.ttftPending);
 
-  if (!hasLiveReadout && !settingsOpen) {
-    return null;
-  }
-
   const label = !hasLiveReadout
-    ? "TPS"
+    ? "-"
     : turn.ttftPending
       ? `${engine.formatTtft(turn.liveTtftMs)}…`
       : `${engine.formatTps(turn.displayTps)} tok/s`;
@@ -56,11 +53,15 @@ export function ModelInlineBadge({
       trigger={
         <button
           type="button"
-          className={`t3p-inline-badge t3p-mono${hasLiveReadout ? " is-visible" : ""}`}
+          className={`t3p-inline-badge t3p-mono${hasLiveReadout ? " is-live" : " is-idle"}`}
           title={t("inlineTooltip")}
           aria-label={t("inlineTooltip")}
         >
-          <span className={`t3p-dot ${dotClass}`} aria-hidden="true" />
+          {hasLiveReadout ? (
+            <span className={`t3p-dot ${dotClass}`} aria-hidden="true" />
+          ) : (
+            <Activity className="t3p-inline-icon" aria-hidden="true" />
+          )}
           <span className="t3p-inline-text">{label}</span>
         </button>
       }

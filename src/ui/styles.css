@@ -457,15 +457,34 @@
   animation: t3p-inline-in 160ms var(--t3p-ease-out) both;
   transition:
     color 140ms ease,
+    opacity 140ms ease,
     background-color 140ms ease,
     transform 110ms var(--t3p-ease-out);
 }
 
+.t3p-inline-badge.is-idle {
+  opacity: 0.72;
+}
+
+.t3p-inline-icon {
+  width: 12.5px;
+  height: 12.5px;
+  stroke-width: 1.9;
+  flex-shrink: 0;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .t3p-inline-badge:hover {
+    opacity: 1;
     color: var(--foreground, #18181b);
     background: color-mix(in srgb, var(--accent, var(--muted-foreground, #71717a)) 55%, transparent);
   }
+}
+
+.t3p-inline-badge[data-state="open"] {
+  opacity: 1;
+  color: var(--foreground, #18181b);
+  background: color-mix(in srgb, var(--accent, var(--muted-foreground, #71717a)) 65%, transparent);
 }
 
 .t3p-inline-badge:active {

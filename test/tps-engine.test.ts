@@ -5,6 +5,7 @@ import {
   estimateTokensFromText,
   formatDuration,
   formatModelName,
+  formatTokens,
   formatTtft,
   sumMergedIntervals,
 } from "../src/core/tps-engine.ts";
@@ -329,9 +330,12 @@ describe("TpsStore end-to-end RPC flow", () => {
     expect(formatDuration(98000)).toBe("1m 38s");
     expect(formatDuration(4250)).toBe("4.3s");
     expect(formatModelName("anthropic/claude-opus-4-6")).toBe("claude-opus-4-6");
+    expect(formatTokens(999)).toBe("999");
+    expect(formatTokens(12345)).toBe("12.3k");
+    expect(formatTokens(1234567)).toBe("1.2m");
   });
 
-  it("maintains a 100-point FIFO sliding window and isolates main vs side chat threads", () => {
+  it("maintains a fixed 60-second rolling window and isolates main vs side chat threads", () => {
     let clock = Date.parse("2026-12-16T13:00:00.000Z");
     const store = new TpsStore({ now: () => clock, autoSwitchOnSubscribe: false });
     store.setActiveThreadId("thread-main");
@@ -443,9 +447,17 @@ describe("TpsStore end-to-end RPC flow", () => {
     const sideTurn = store.getThreadSummary("thread-side").currentTurn!;
     expect(mainTurn.model).toBe("gemini-4-neon");
     expect(sideTurn.model).toBe("claude-sonnet-4-6");
-    expect(mainTurn.tpsSeries).toHaveLength(100);
-    expect(mainTurn.tpsSeries[0].elapsedSec).toBeGreaterThanOrEqual(24);
-    expect(mainTurn.tpsSeries[99].elapsedSec).toBeGreaterThanOrEqual(124);
+    expect(mainTurn.tpsSeries.length).toBeGreaterThanOrEqual(60);
+    expect(mainTurn.tpsSeries.length).toBeLessThanOrEqual(62);
+    expect(mainTurn.tpsSeries[0].elapsedSec).toBeGreaterThanOrEqual(64);
+    expect(mainTurn.tpsSeries[mainTurn.tpsSeries.length - 1].elapsedSec).toBeGreaterThanOrEqual(
+      124,
+    );
+    for (let i = 1; i < mainTurn.tpsSeries.length; i++) {
+      expect(mainTurn.tpsSeries[i].elapsedSec).toBeGreaterThan(
+        mainTurn.tpsSeries[i - 1].elapsedSec,
+      );
+    }
     expect(sideTurn.outputTokens).toBe(150);
   });
 
@@ -583,7 +595,9 @@ describe("TpsStore end-to-end RPC flow", () => {
     expect(afterReas.ttftPending).toBe(false);
     expect(afterReas.outputTokens).toBe(100);
     expect(afterReas.displayTps).toBeGreaterThan(50);
-    expect(afterReas.tpsSeries.length).toBeGreaterThanOrEqual(2);
+    expect(afterReas.tpsSeries).toHaveLength(1);
+    expect(afterReas.tpsSeries[0].elapsedSec).toBe(2);
+    expect(afterReas.tpsSeries[0].tps).toBeCloseTo(100, 1);
 
     clock = start + 3000;
     store.handleInboundMessage(
@@ -754,7 +768,7 @@ describe("TpsStore end-to-end RPC flow", () => {
     }
   });
 
-  it("updates the live curve once per second on 1-second bucket boundaries", () => {
+  it("publishes live points immediately and only refreshes the active 250ms edge", () => {
     const start = Date.parse("2026-12-16T17:00:00.000Z");
     let clock = start + 1000;
     const store = new TpsStore({ now: () => clock });
@@ -799,23 +813,52 @@ describe("TpsStore end-to-end RPC flow", () => {
       }),
     );
 
-    // Still inside the [1s, 2s) bucket -> waits for 1s bucket boundary
-    expect(store.getThreadSummary("thread-tick").currentTurn!.tpsSeries).toEqual([]);
+    // First token is visible immediately; no closed 1-second bucket is required.
+    const t1 = store.getThreadSummary("thread-tick").currentTurn!;
+    expect(t1.tpsSeries).toHaveLength(1);
+    expect(t1.tpsSeries[0].elapsedSec).toBe(1);
+    expect(t1.tpsSeries[0].tps).toBeCloseTo(50, 1);
 
-    // Cross the 2.0s boundary -> [1s, 2s) bucket finalizes and appears on the chart
-    clock = start + 2000;
+    // Inside the same 250ms slot, only the active edge may refresh.
+    clock = start + 1150;
+    const t1Mid = store.getThreadSummary("thread-tick").currentTurn!;
+    expect(t1Mid.tpsSeries).toHaveLength(1);
+    expect(t1Mid.tpsSeries[0].elapsedSec).toBe(1);
+    expect(t1Mid.tpsSeries[0].tps).toBeCloseTo(50, 1);
+
+    // Crossing the 250ms slot appends a new point without moving prior points.
+    clock = start + 1260;
     const t2 = store.getThreadSummary("thread-tick").currentTurn!;
-    expect(t2.tpsSeries[t2.tpsSeries.length - 1].elapsedSec).toBeCloseTo(2.0, 1);
+    expect(t2.tpsSeries).toHaveLength(2);
+    expect(t2.tpsSeries[0]).toEqual(t1.tpsSeries[0]);
+    expect(t2.tpsSeries[1].elapsedSec).toBeCloseTo(1.26, 2);
 
-    // Sub-second tick (+250ms) inside [2s, 3s) -> chart stays completely steady
-    clock = start + 2250;
-    const t2Mid = store.getThreadSummary("thread-tick").currentTurn!;
-    expect(t2Mid.tpsSeries).toEqual(t2.tpsSeries);
+    // A later burst changes only the live edge, never the already-published history.
+    clock = start + 2000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-tick",
+        values: [
+          {
+            kind: "text-delta",
+            sequence: 3,
+            target: "message",
+            id: "m-tick",
+            chunk: "a".repeat(400),
+            occurredAt: new Date(clock).toISOString(),
+          },
+        ],
+      }),
+    );
+    const t3 = store.getThreadSummary("thread-tick").currentTurn!;
+    expect(t3.tpsSeries[0]).toEqual(t1.tpsSeries[0]);
+    expect(t3.tpsSeries[t3.tpsSeries.length - 1].tps).toBeCloseTo(100, 1);
 
-    // Advance by 2 whole seconds (silent thinking pause) -> chart ticks rightward by 1s steps and decays to 0
+    // Silent pause: the trailing 1-second window decays naturally to zero.
     clock = start + 4250;
     const t4 = store.getThreadSummary("thread-tick").currentTurn!;
-    expect(t4.tpsSeries[t4.tpsSeries.length - 1].elapsedSec).toBeCloseTo(4.0, 1);
+    expect(t4.tpsSeries[t4.tpsSeries.length - 1].elapsedSec).toBeCloseTo(4.25, 2);
     expect(t4.tpsSeries[t4.tpsSeries.length - 1].tps).toBe(0);
   });
 
@@ -966,11 +1009,1047 @@ describe("TpsStore end-to-end RPC flow", () => {
     expect(first.isRunning).toBe(true);
     expect(first.outputTokens).toBeGreaterThan(20);
     expect(first.displayTps).toBeGreaterThan(0);
-    expect(first.tpsSeries.length).toBeGreaterThanOrEqual(2);
+    // A running snapshot has no trustworthy per-second history; never synthesize one.
+    expect(first.tpsSeries).toHaveLength(0);
 
     // Re-receiving the exact same snapshot must be idempotent
     store.handleInboundMessage(snapshotPayload);
     const second = store.getThreadSummary("thread-mid-snap").currentTurn!;
     expect(second.outputTokens).toBe(first.outputTokens);
+    expect(second.tpsSeries).toHaveLength(0);
+  });
+
+  it("excludes post-tool TTFT when computing final Decode TPS", () => {
+    const start = Date.parse("2026-12-16T19:00:00.000Z");
+    let clock = start + 1000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-post-tool-ttft",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-post-tool-ttft" },
+      }),
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-post-tool-ttft",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-post-tool-ttft",
+                threadId: "thread-post-tool-ttft",
+                ordinal: 1,
+                status: "running",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(start).toISOString(),
+              },
+            },
+          },
+          {
+            kind: "text-delta",
+            sequence: 2,
+            target: "message",
+            id: "m-post-tool-ttft",
+            chunk: "a".repeat(200),
+            occurredAt: new Date(clock).toISOString(),
+          },
+        ],
+      }),
+    );
+
+    clock = start + 8000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-post-tool-ttft",
+        values: [
+          {
+            kind: "event",
+            sequence: 3,
+            event: {
+              type: "turn-item.updated",
+              payload: {
+                id: "tool-post-ttft",
+                threadId: "thread-post-tool-ttft",
+                providerTurnId: "turn-post-tool-ttft",
+                type: "command_execution",
+                status: "completed",
+                startedAt: new Date(start + 2000).toISOString(),
+                completedAt: new Date(start + 8000).toISOString(),
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    clock = start + 9000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-post-tool-ttft",
+        values: [
+          {
+            kind: "text-delta",
+            sequence: 4,
+            target: "message",
+            id: "m-post-tool-ttft-2",
+            chunk: "b".repeat(200),
+            occurredAt: new Date(clock).toISOString(),
+          },
+        ],
+      }),
+    );
+
+    clock = start + 10000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-post-tool-ttft",
+        values: [
+          {
+            kind: "event",
+            sequence: 5,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-post-tool-ttft",
+                threadId: "thread-post-tool-ttft",
+                ordinal: 1,
+                status: "completed",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(start).toISOString(),
+                completedAt: new Date(clock).toISOString(),
+                turnTokenUsage: {
+                  usageScope: "main_agent",
+                  usageStatus: "complete",
+                  inputTokens: 1000,
+                  outputTokens: 400,
+                  hasSubagents: false,
+                },
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    const done = store.getThreadSummary("thread-post-tool-ttft").currentTurn!;
+    expect(done.ttftMs).toBe(1000);
+    expect(done.toolWaitMs).toBe(6000);
+    expect(done.decodeMs).toBe(2000);
+    expect(done.decodeTps).toBeCloseTo(200, 1);
+    expect(done.displayTps).toBeCloseTo(200, 1);
+  });
+
+  it("does not double-count replayed text-delta offsets", () => {
+    const start = Date.parse("2026-12-16T20:00:00.000Z");
+    let clock = start + 1000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-duplicate-delta",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-duplicate-delta" },
+      }),
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-duplicate-delta",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-duplicate-delta",
+                threadId: "thread-duplicate-delta",
+                ordinal: 1,
+                status: "running",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(start).toISOString(),
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    const delta = {
+      kind: "text-delta",
+      target: "message",
+      id: "m-duplicate-delta",
+      offset: 0,
+      chunk: "a".repeat(200),
+    };
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-duplicate-delta",
+        values: [{ ...delta, sequence: 2, occurredAt: new Date(clock).toISOString() }],
+      }),
+    );
+    clock = start + 2000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-duplicate-delta",
+        values: [{ ...delta, sequence: 3, occurredAt: new Date(clock).toISOString() }],
+      }),
+    );
+
+    expect(store.getThreadSummary("thread-duplicate-delta").currentTurn!.outputTokens).toBe(50);
+  });
+
+  it("aggregates whole-session tokens, cache, reasoning, tools, cost, and context usage", () => {
+    const start = Date.parse("2026-12-16T21:00:00.000Z");
+    const clock = start + 100000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-session",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-session" },
+      }),
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-session",
+        values: [
+          {
+            kind: "snapshot",
+            projection: {
+              thread: { id: "thread-session", title: "Session" },
+              providerThreads: [
+                {
+                  id: "provider-thread-1",
+                  lastRunOrdinal: 2,
+                  updatedAt: new Date(start + 99000).toISOString(),
+                  contextUsage: {
+                    usedTokens: 12000,
+                    maxTokens: 200000,
+                    autoCompactThreshold: 160000,
+                    inputTokens: 3000,
+                    cachedInputTokens: 2100,
+                    outputTokens: 500,
+                    reasoningOutputTokens: 150,
+                    toolUses: 7,
+                    durationMs: 65000,
+                    cost: { amount: 0.12, currency: "USD" },
+                  },
+                },
+              ],
+              providerTurns: [
+                {
+                  id: "turn-session-1",
+                  threadId: "thread-session",
+                  providerThreadId: "provider-thread-1",
+                  ordinal: 1,
+                  status: "completed",
+                  model: "openai/gpt-6.3-astra",
+                  startedAt: new Date(start).toISOString(),
+                  completedAt: new Date(start + 40000).toISOString(),
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    usageStatus: "complete",
+                    inputTokens: 1000,
+                    cachedInputTokens: 600,
+                    cacheCreationTokens: 100,
+                    outputTokens: 200,
+                    reasoningTokens: 50,
+                    hasSubagents: false,
+                  },
+                },
+                {
+                  id: "turn-session-2",
+                  threadId: "thread-session",
+                  providerThreadId: "provider-thread-1",
+                  ordinal: 2,
+                  status: "completed",
+                  model: "openai/gpt-6.3-astra",
+                  startedAt: new Date(start + 45000).toISOString(),
+                  completedAt: new Date(start + 90000).toISOString(),
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    usageStatus: "complete",
+                    inputTokens: 2000,
+                    cachedInputTokens: 1500,
+                    outputTokens: 300,
+                    reasoningTokens: 100,
+                    otherUsage: { inputTokens: 100, outputTokens: 50 },
+                    hasSubagents: true,
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    const session = store.getThreadSummary("thread-session").session;
+    expect(session.turns).toBe(2);
+    expect(session.inputTokens).toBe(3000);
+    expect(session.cachedInputTokens).toBe(2100);
+    expect(session.cacheCreationTokens).toBe(100);
+    expect(session.outputTokens).toBe(500);
+    expect(session.reasoningTokens).toBe(150);
+    expect(session.otherTokens).toBe(150);
+    expect(session.totalTokens).toBe(3650);
+    expect(session.cacheHitRate).toBeCloseTo(0.7, 4);
+    expect(session.contextUsedTokens).toBe(12000);
+    expect(session.contextMaxTokens).toBe(200000);
+    expect(session.contextAutoCompactTokens).toBe(160000);
+    expect(session.contextUsedPercent).toBeCloseTo(6, 2);
+    expect(session.toolUses).toBe(7);
+    expect(session.durationMs).toBe(65000);
+    expect(session.cost).toEqual({ amount: 0.12, currency: "USD" });
+    expect(session.usageSource).toBe("turns");
+    expect(session.isPartial).toBe(false);
+    expect(session.updatedAtMs).toBe(start + 99000);
+  });
+
+  it("uses a newer post-compaction context size instead of stale provider context usage", () => {
+    const start = Date.parse("2026-12-16T22:00:00.000Z");
+    const clock = start + 20000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-compaction-session",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-compaction-session" },
+      }),
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-compaction-session",
+        values: [
+          {
+            kind: "snapshot",
+            projection: {
+              thread: { id: "thread-compaction-session", title: "Compacted" },
+              providerThreads: [
+                {
+                  id: "provider-thread-compact",
+                  updatedAt: new Date(start + 10000).toISOString(),
+                  contextUsage: { usedTokens: 50000, maxTokens: 200000 },
+                },
+              ],
+              providerTurns: [
+                {
+                  id: "turn-compact",
+                  threadId: "thread-compaction-session",
+                  providerThreadId: "provider-thread-compact",
+                  ordinal: 1,
+                  status: "completed",
+                  model: "openai/gpt-6.3-astra",
+                  startedAt: new Date(start).toISOString(),
+                  completedAt: new Date(start + 9000).toISOString(),
+                },
+              ],
+              visibleTurnItems: [
+                {
+                  item: {
+                    id: "compaction-1",
+                    providerTurnId: "turn-compact",
+                    type: "compaction",
+                    status: "completed",
+                    beforeTokenCount: 50000,
+                    afterTokenCount: 12000,
+                    startedAt: new Date(start + 11000).toISOString(),
+                    completedAt: new Date(start + 12000).toISOString(),
+                    updatedAt: new Date(start + 12000).toISOString(),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    const session = store.getThreadSummary("thread-compaction-session").session;
+    expect(session.contextUsedTokens).toBe(12000);
+    expect(session.contextMaxTokens).toBe(200000);
+    expect(session.contextAutoCompactTokens).toBeNull();
+    expect(session.contextUsedPercent).toBeCloseTo(6, 2);
+  });
+
+  it("updates live session context usage from provider-thread.updated events", () => {
+    const start = Date.parse("2026-12-16T23:00:00.000Z");
+    let clock = start + 5000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-provider-thread",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-provider-thread" },
+      }),
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-provider-thread",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-provider-thread",
+                threadId: "thread-provider-thread",
+                providerThreadId: "provider-thread-live",
+                ordinal: 1,
+                status: "running",
+                model: "openai/gpt-6.3-astra",
+                startedAt: new Date(start).toISOString(),
+              },
+            },
+          },
+          {
+            kind: "event",
+            sequence: 2,
+            event: {
+              type: "provider-thread.updated",
+              payload: {
+                id: "provider-thread-live",
+                lastRunOrdinal: 1,
+                updatedAt: new Date(clock).toISOString(),
+                contextUsage: { usedTokens: 5000, maxTokens: 100000 },
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    expect(store.getThreadSummary("thread-provider-thread").session.contextUsedTokens).toBe(5000);
+
+    clock = start + 7000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-provider-thread",
+        values: [
+          {
+            kind: "event",
+            sequence: 3,
+            event: {
+              type: "provider-thread.updated",
+              payload: {
+                id: "provider-thread-live",
+                lastRunOrdinal: 1,
+                updatedAt: new Date(clock).toISOString(),
+                contextUsage: { usedTokens: 6500, maxTokens: 100000 },
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    const session = store.getThreadSummary("thread-provider-thread").session;
+    expect(session.contextUsedTokens).toBe(6500);
+    expect(session.contextUsedPercent).toBeCloseTo(6.5, 2);
+  });
+
+  it("preserves inter-tool decode time and records accurate leaderboard metrics for multi-tool snapshots", () => {
+    const start = Date.parse("2026-12-17T00:00:00.000Z");
+    const clock = start + 15000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-multi-tool-snap",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-multi-tool-snap" },
+      }),
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-multi-tool-snap",
+        values: [
+          {
+            kind: "snapshot",
+            projection: {
+              thread: { id: "thread-multi-tool-snap", title: "Multi-tool snapshot" },
+              providerTurns: [
+                {
+                  id: "turn-multi-tool",
+                  threadId: "thread-multi-tool-snap",
+                  ordinal: 1,
+                  status: "completed",
+                  model: "openai/gpt-6.3-astra",
+                  startedAt: new Date(start).toISOString(),
+                  completedAt: new Date(start + 10000).toISOString(),
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    usageStatus: "complete",
+                    inputTokens: 1000,
+                    outputTokens: 300,
+                    hasSubagents: false,
+                  },
+                },
+              ],
+              turnItems: [
+                {
+                  id: "msg-1",
+                  providerTurnId: "turn-multi-tool",
+                  type: "assistant_message",
+                  status: "completed",
+                  startedAt: new Date(start + 1000).toISOString(),
+                  completedAt: new Date(start + 2000).toISOString(),
+                },
+                {
+                  id: "tool-1",
+                  providerTurnId: "turn-multi-tool",
+                  type: "command_execution",
+                  status: "completed",
+                  startedAt: new Date(start + 2000).toISOString(),
+                  completedAt: new Date(start + 4000).toISOString(),
+                },
+                {
+                  id: "msg-2",
+                  providerTurnId: "turn-multi-tool",
+                  type: "assistant_message",
+                  status: "completed",
+                  startedAt: new Date(start + 5000).toISOString(),
+                  completedAt: new Date(start + 6000).toISOString(),
+                },
+                {
+                  id: "tool-2",
+                  providerTurnId: "turn-multi-tool",
+                  type: "command_execution",
+                  status: "completed",
+                  startedAt: new Date(start + 6000).toISOString(),
+                  completedAt: new Date(start + 8000).toISOString(),
+                },
+                {
+                  id: "msg-3",
+                  providerTurnId: "turn-multi-tool",
+                  type: "assistant_message",
+                  status: "completed",
+                  startedAt: new Date(start + 9000).toISOString(),
+                  completedAt: new Date(start + 10000).toISOString(),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    const turn = store.getThreadSummary("thread-multi-tool-snap").currentTurn!;
+    expect(turn.ttftMs).toBe(1000);
+    expect(turn.toolWaitMs).toBe(4000);
+    // Active decode intervals: [1s..2s] + [5s..6s] + [9s..10s] = 3000ms
+    expect(turn.decodeMs).toBe(3000);
+    expect(turn.decodeTps).toBeCloseTo(100, 1);
+
+    // Leaderboard must reflect the post-items tool-excluded decodeTps, not raw wall time
+    const leaderboard = store.getModelLeaderboard();
+    expect(leaderboard).toHaveLength(1);
+    expect(leaderboard[0].avgTps).toBeCloseTo(100, 1);
+    expect(leaderboard[0].avgTtftMs).toBe(1000);
+  });
+
+  it("decays live ratePoints across silent gaps and ignores late or duplicate text-deltas", () => {
+    const start = Date.parse("2026-12-17T01:00:00.000Z");
+    let clock = start + 1000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-gap",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-gap" },
+      }),
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-gap",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-gap",
+                threadId: "thread-gap",
+                ordinal: 1,
+                status: "running",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(start).toISOString(),
+              },
+            },
+          },
+          {
+            kind: "event",
+            sequence: 2,
+            event: {
+              type: "turn-item.updated",
+              payload: {
+                id: "item-gap-1",
+                providerTurnId: "turn-gap",
+                messageId: "msg-gap-1",
+                type: "assistant_message",
+                status: "running",
+                text: "a".repeat(200),
+                startedAt: new Date(clock).toISOString(),
+                updatedAt: new Date(clock).toISOString(),
+              },
+            },
+          },
+          // Replayed text-delta without mirrorItemId after turn-item.updated must not double-count
+          {
+            kind: "text-delta",
+            sequence: 3,
+            target: "message",
+            id: "msg-gap-1",
+            offset: 0,
+            chunk: "a".repeat(200),
+            occurredAt: new Date(clock).toISOString(),
+          },
+        ],
+      }),
+    );
+
+    expect(store.getThreadSummary("thread-gap").currentTurn!.outputTokens).toBe(50);
+
+    // Jump 6 seconds forward (e.g. backgrounded tab / tool wait) and emit another burst
+    clock = start + 7000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-gap",
+        values: [
+          {
+            kind: "text-delta",
+            sequence: 4,
+            target: "message",
+            id: "msg-gap-2",
+            offset: 0,
+            chunk: "b".repeat(200),
+            occurredAt: new Date(clock).toISOString(),
+          },
+        ],
+      }),
+    );
+
+    const series = store.getThreadSummary("thread-gap").currentTurn!.tpsSeries;
+    // Must contain a zero-rate point during the 6-second silence rather than bridging 50 tok/s
+    expect(series.some((pt) => pt.elapsedSec > 1.5 && pt.elapsedSec < 6.9 && pt.tps === 0)).toBe(
+      true,
+    );
+    expect(series[series.length - 1].tps).toBeCloseTo(50, 1);
+
+    // Complete turn; late text-delta arriving afterward must be ignored
+    clock = start + 8000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-gap",
+        values: [
+          {
+            kind: "event",
+            sequence: 5,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-gap",
+                threadId: "thread-gap",
+                ordinal: 1,
+                status: "completed",
+                model: "google/gemini-4-neon",
+                startedAt: new Date(start).toISOString(),
+                completedAt: new Date(clock).toISOString(),
+              },
+            },
+          },
+        ],
+      }),
+    );
+    const doneBeforeLate = store.getThreadSummary("thread-gap").currentTurn!;
+    clock = start + 9000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-gap",
+        values: [
+          {
+            kind: "text-delta",
+            sequence: 6,
+            target: "message",
+            id: "msg-gap-2",
+            offset: 200,
+            chunk: "c".repeat(400),
+            occurredAt: new Date(clock).toISOString(),
+          },
+        ],
+      }),
+    );
+    const doneAfterLate = store.getThreadSummary("thread-gap").currentTurn!;
+    expect(doneAfterLate.outputTokens).toBe(doneBeforeLate.outputTokens);
+    expect(doneAfterLate.tpsSeries).toEqual(doneBeforeLate.tpsSeries);
+  });
+
+  it("scopes compaction by providerThreadId, prefers fresher turn tokenUsage, and filters promptDropped turns", () => {
+    const start = Date.parse("2026-12-17T02:00:00.000Z");
+    const clock = start + 30000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-session-edge",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-session-edge" },
+      }),
+    );
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-session-edge",
+        values: [
+          {
+            kind: "snapshot",
+            projection: {
+              thread: {
+                id: "thread-session-edge",
+                title: "Edge Session",
+                activeProviderThreadId: "pt-new",
+              },
+              providerThreads: [
+                {
+                  id: "pt-old",
+                  updatedAt: new Date(start + 5000).toISOString(),
+                  contextUsage: { usedTokens: 90000, maxTokens: 200000 },
+                },
+                {
+                  id: "pt-new",
+                  updatedAt: new Date(start + 10000).toISOString(),
+                  contextUsage: {
+                    usedTokens: 14000,
+                    maxTokens: 200000,
+                    toolUses: 4,
+                    durationMs: 22000,
+                    cost: { amount: 0.0042, currency: "USD" },
+                  },
+                },
+              ],
+              providerTurns: [
+                {
+                  id: "turn-1",
+                  threadId: "thread-session-edge",
+                  providerThreadId: "pt-new",
+                  ordinal: 1,
+                  status: "completed",
+                  model: "openai/gpt-6.3-astra",
+                  startedAt: new Date(start).toISOString(),
+                  completedAt: new Date(start + 9000).toISOString(),
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    usageStatus: "complete",
+                    inputTokens: 4000,
+                    cachedInputTokens: 3000,
+                    outputTokens: 500,
+                    hasSubagents: false,
+                  },
+                },
+                {
+                  id: "turn-2-missing-usage",
+                  threadId: "thread-session-edge",
+                  providerThreadId: "pt-new",
+                  ordinal: 2,
+                  status: "completed",
+                  model: "openai/gpt-6.3-astra",
+                  startedAt: new Date(start + 12000).toISOString(),
+                  completedAt: new Date(start + 20000).toISOString(),
+                  tokenUsage: {
+                    usedTokens: 26000,
+                    autoCompactThreshold: 170000,
+                    updatedAt: new Date(start + 20000).toISOString(),
+                  },
+                },
+                {
+                  id: "turn-3-dropped",
+                  threadId: "thread-session-edge",
+                  providerThreadId: "pt-new",
+                  ordinal: 3,
+                  status: "cancelled",
+                  promptDropped: true,
+                  model: "openai/gpt-6.3-astra",
+                  startedAt: new Date(start + 21000).toISOString(),
+                  completedAt: new Date(start + 21500).toISOString(),
+                },
+              ],
+              visibleTurnItems: [
+                {
+                  // Newer compaction on pt-old must NOT override pt-new context usage
+                  item: {
+                    id: "compaction-old-pt",
+                    providerThreadId: "pt-old",
+                    type: "compaction",
+                    status: "completed",
+                    beforeTokenCount: 90000,
+                    afterTokenCount: 8000,
+                    completedAt: new Date(start + 25000).toISOString(),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    const summary = store.getThreadSummary("thread-session-edge");
+    // promptDropped turn must be excluded from turns count and currentTurn
+    expect(summary.turns).toHaveLength(2);
+    expect(summary.session.turns).toBe(2);
+    // Fresher turn.tokenUsage (26000 @ +20s) beats stale providerThread.contextUsage (14000 @ +10s)
+    // and ignores compaction on pt-old, while preserving maxTokens/toolUses/durationMs/cost from pt-new
+    expect(summary.session.contextUsedTokens).toBe(26000);
+    expect(summary.session.contextMaxTokens).toBe(200000);
+    expect(summary.session.contextAutoCompactTokens).toBe(170000);
+    expect(summary.session.contextUsedPercent).toBeCloseTo(13, 2);
+    expect(summary.session.toolUses).toBe(4);
+    expect(summary.session.durationMs).toBe(22000);
+    expect(summary.session.cost).toEqual({ amount: 0.0042, currency: "USD" });
+    // turn-2-missing-usage completed without turnTokenUsage -> session totals must be flagged partial
+    expect(summary.session.isPartial).toBe(true);
+  });
+
+  it("samples live tokenUsage output deltas during hidden reasoning without double-counting and exposes toolSpans", () => {
+    const start = Date.parse("2026-12-17T03:00:00.000Z");
+    let clock = start + 1000;
+    const store = new TpsStore({ now: () => clock });
+
+    store.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-hidden-think",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-hidden-think" },
+      }),
+    );
+
+    // Running turn starts with hidden reasoning: no text-delta, only live tokenUsage.outputTokens
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-hidden-think",
+        values: [
+          {
+            kind: "event",
+            sequence: 1,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-hidden-think",
+                threadId: "thread-hidden-think",
+                ordinal: 1,
+                status: "running",
+                model: "openai/gpt-6.3-astra",
+                startedAt: new Date(start).toISOString(),
+                tokenUsage: {
+                  usedTokens: 5000,
+                  outputTokens: 80,
+                  reasoningOutputTokens: 80,
+                  updatedAt: new Date(clock).toISOString(),
+                },
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    const t1 = store.getThreadSummary("thread-hidden-think").currentTurn!;
+    expect(t1.ttftPending).toBe(false);
+    expect(t1.isEstimated).toBe(false);
+    expect(t1.outputTokens).toBe(80);
+    expect(t1.tpsSeries).toHaveLength(1);
+    expect(t1.tpsSeries[0].tps).toBeCloseTo(80, 1);
+
+    // Visible assistant message streams 50 estimated tokens, then tokenUsage reconciles to 130 total
+    clock = start + 2000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-hidden-think",
+        values: [
+          {
+            kind: "text-delta",
+            sequence: 2,
+            target: "message",
+            id: "msg-hidden-1",
+            offset: 0,
+            chunk: "a".repeat(200),
+            occurredAt: new Date(clock).toISOString(),
+          },
+          {
+            kind: "event",
+            sequence: 3,
+            event: {
+              type: "provider-turn.updated",
+              payload: {
+                id: "turn-hidden-think",
+                threadId: "thread-hidden-think",
+                ordinal: 1,
+                status: "running",
+                model: "openai/gpt-6.3-astra",
+                startedAt: new Date(start).toISOString(),
+                tokenUsage: {
+                  usedTokens: 5130,
+                  outputTokens: 130,
+                  reasoningOutputTokens: 80,
+                  updatedAt: new Date(clock).toISOString(),
+                },
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    const t2 = store.getThreadSummary("thread-hidden-think").currentTurn!;
+    expect(t2.outputTokens).toBe(130);
+    // Trailing 1s window at +2s only contains the 50 new tokens (no double counting from 80->130)
+    expect(t2.tpsSeries[t2.tpsSeries.length - 1].tps).toBeCloseTo(50, 1);
+
+    // Active tool call produces an explicit toolSpan on TurnMetrics
+    clock = start + 5000;
+    store.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-hidden-think",
+        values: [
+          {
+            kind: "event",
+            sequence: 4,
+            event: {
+              type: "turn-item.updated",
+              payload: {
+                id: "tool-active",
+                providerTurnId: "turn-hidden-think",
+                type: "command_execution",
+                status: "running",
+                startedAt: new Date(start + 2500).toISOString(),
+                updatedAt: new Date(clock).toISOString(),
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    const t3 = store.getThreadSummary("thread-hidden-think").currentTurn!;
+    expect(t3.waitingOnTool).toBe(true);
+    expect(t3.toolSpans).toEqual([{ startSec: 2.5, endSec: 5 }]);
+  });
+
+  it("restores persisted historical turn data when idle or on a fresh store without active calls", () => {
+    const start = Date.parse("2026-12-17T04:00:00.000Z");
+    const mem = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mem.set(k, v);
+      },
+    };
+
+    const store1 = new TpsStore({ now: () => start + 5000, storage });
+    store1.handleOutboundMessage(
+      JSON.stringify({
+        _tag: "Request",
+        id: "req-hist",
+        tag: "orchestration.subscribeThread",
+        payload: { threadId: "thread-hist-1" },
+      }),
+    );
+    store1.handleInboundMessage(
+      JSON.stringify({
+        _tag: "Chunk",
+        requestId: "req-hist",
+        values: [
+          {
+            kind: "snapshot",
+            projection: {
+              thread: { id: "thread-hist-1", title: "History Thread" },
+              providerTurns: [
+                {
+                  id: "turn-hist-1",
+                  threadId: "thread-hist-1",
+                  ordinal: 1,
+                  status: "completed",
+                  model: "google/gemini-4-neon",
+                  startedAt: new Date(start).toISOString(),
+                  completedAt: new Date(start + 5000).toISOString(),
+                  turnTokenUsage: {
+                    usageScope: "main_agent",
+                    usageStatus: "complete",
+                    inputTokens: 1000,
+                    outputTokens: 400,
+                    hasSubagents: false,
+                  },
+                },
+              ],
+              turnItems: [
+                {
+                  id: "msg-hist-1",
+                  providerTurnId: "turn-hist-1",
+                  type: "assistant_message",
+                  status: "completed",
+                  startedAt: new Date(start + 1000).toISOString(),
+                  completedAt: new Date(start + 5000).toISOString(),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    // Simulate reload: brand-new TpsStore with the same storage and no WebSocket traffic yet
+    const store2 = new TpsStore({ now: () => start + 60000, storage });
+    const restored = store2.getThreadSummary("thread-hist-1").currentTurn;
+    expect(restored).not.toBeNull();
+    expect(restored!.displayTps).toBeCloseTo(100, 1);
+    expect(restored!.ttftMs).toBe(1000);
+    expect(restored!.outputTokens).toBe(400);
+    expect(restored!.tpsSeries.length).toBeGreaterThanOrEqual(2);
+
+    // Brand-new thread with no turns of its own still gets global historical fallback via getLatestHistoryTurn
+    expect(store2.getThreadSummary("thread-brand-new").currentTurn).toBeNull();
+    const fallback = store2.getLatestHistoryTurn("thread-brand-new");
+    expect(fallback).not.toBeNull();
+    expect(fallback!.model).toBe("gemini-4-neon");
+    expect(fallback!.displayTps).toBeCloseTo(100, 1);
   });
 });

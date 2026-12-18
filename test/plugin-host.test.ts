@@ -207,6 +207,12 @@ describe("T3HUD Host", () => {
     );
     expect(received).toHaveLength(2);
     expect(Array.isArray(received[1].parsed)).toBe(true);
+
+    host.emitInbound(
+      '{"_tag":"Chunk","requestId":"req-1","values":[{"kind":"event","sequence":2,"event":{"type":"provider-thread.updated","payload":{"id":"pt-1","contextUsage":{"usedTokens":1200,"maxTokens":100000}}}}]}',
+    );
+    expect(received).toHaveLength(3);
+    expect(Array.isArray(received[2].parsed)).toBe(true);
   });
 
   it("locks activeThreadId to the URL main thread so side-chat subscribeThread does not hijack it", () => {

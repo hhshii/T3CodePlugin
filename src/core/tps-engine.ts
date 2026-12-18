@@ -1,866 +1,433 @@
-/**
- * T3HUD — Core TPS (Tokens Per Second) calculation & state engine (TypeScript).
- *
- * Pure, dependency-free module usable both in the browser (attaches to
- * `globalThis.T3TpsEngine`) and in Vitest / Node.js via typed ESM exports.
- */
+// T3HUD — Core TPS (Tokens Per Second) calculation & state engine.
+import type * as T from "./types.ts";
 
-import type {
-  HistoryTurnEntry,
-  ModelLeaderboardEntry,
-  RpcMessage,
-  StorageLike,
-  ThreadSummary,
-  TimeInterval,
-  TokenSource,
-  TpsEngineApi,
-  TpsSeriesPoint,
-  TpsStoreLike,
-  TpsStoreOptions,
-  TurnMetrics,
-} from "./types.ts";
+const split = (s: string) => s.split(" ");
+const setOf = (s: string) => new Set(split(s));
+const objOf = (s: string, v: unknown) => Object.fromEntries(split(s).map((k) => [k, v]));
+const fill = <V, K extends string>(v: V, ...keys: K[]) =>
+  Object.fromEntries(keys.map((k) => [k, v])) as Record<K, V>;
+const pick = (o: object, ks: string) =>
+  Object.fromEntries(split(ks).map((k) => [k, (o as PlainObject)[k]]));
+const getOrSet = <K, V>(m: Map<K, V>, k: K, init: () => V): V => {
+  let v = m.get(k);
+  if (v === undefined) m.set(k, (v = init()));
+  return v;
+};
 
-const NON_TOOL_ITEM_TYPES = new Set([
-  "user_message",
-  "assistant_message",
-  "reasoning",
-  "proposed_plan",
-  "todo_list",
-  "notification",
-  "context_handoff",
-  "system_notice",
-  "checkpoint",
-  "compaction",
-  "handoff",
-  "fork",
-  "thread_created",
-  "run_interrupt_request",
-  "run_interrupt_result",
-  "error",
-  "approval_request",
-  "user_input_request",
-]);
-
-const MODEL_OUTPUT_ITEM_TYPES = new Set(["assistant_message", "reasoning", "proposed_plan"]);
-
-const ACTIVE_ITEM_STATUSES = new Set(["pending", "running", "in_progress", "started", "waiting"]);
-
-const TERMINAL_TURN_STATUSES = new Set(["completed", "interrupted", "failed", "cancelled"]);
-
+const NON_TOOL_TYPES = setOf(
+  "user_message assistant_message reasoning proposed_plan todo_list notification context_handoff system_notice checkpoint compaction handoff fork thread_created run_interrupt_request run_interrupt_result error approval_request user_input_request",
+);
+const MODEL_OUT_TYPES = setOf("assistant_message reasoning proposed_plan");
+const ACTIVE_STATUSES = setOf("pending running in_progress started waiting");
+const TERMINAL_STATUSES = setOf("completed interrupted failed cancelled");
+const SUB_TAGS = setOf(
+  "orchestration.subscribeThread orchestration.getThreadProjection peerLinks.subscribeThread",
+);
+const NON_NEG_USAGE_KEYS = split(
+  "usedTokens totalProcessedTokens inputTokens cachedInputTokens outputTokens reasoningOutputTokens lastUsedTokens lastInputTokens lastCachedInputTokens lastOutputTokens lastReasoningOutputTokens toolUses durationMs",
+);
+const POS_USAGE_KEYS = ["maxTokens", "autoCompactThreshold"];
+const HISTORY_EQ_KEYS = split(
+  "outputTokens genMs decodeMs toolWaitMs ttftMs decodeTps isEstimated",
+) as (keyof T.HistoryTurnEntry)[];
+const TOOL_TEXT_FIELDS: Record<string, string[]> = {
+  command_execution: ["input"],
+  file_change: ["newStr", "diffStr", "fileName"],
+  file_search: ["pattern"],
+  subagent: ["prompt"],
+};
+const CJK_RE = /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]/g;
 const STORAGE_KEY = "t3code-tps:model-history:v1";
 const MAX_HISTORY_TURNS = 200;
-const ROLLING_WINDOW_MS = 3000;
-const SPARK_BUCKET_MS = 350;
-const SPARK_MAX_BINS = 12;
-const SERIES_BASE_BUCKET_MS = 1000;
-const SERIES_MAX_BINS = 100;
+const ROLLING_WINDOW_MS = 1000;
+const SERIES_SAMPLE_MS = 250;
+const SERIES_WINDOW_MS = 60_000;
+const SERIES_MAX_POINTS = Math.floor(SERIES_WINDOW_MS / SERIES_SAMPLE_MS) + 2;
+const OUTPUT_TIME_RETENTION = 8192;
 
 type PlainObject = Record<string, unknown>;
+type IntervalTuple = [number, number];
+type UsageBag = { nums: Record<string, number>; cost: T.SessionMetrics["cost"] };
+type PThread = { id: string; ctx: UsageBag | null; ord: number | null; upd: number | null };
+type Compaction = { after: number; at: number };
 
-interface OutputSample {
-  atMs: number;
-  tokens: number;
-  durationMs: number;
-}
-
-interface SparkBin {
-  bucketId: number;
-  tokens: number;
-}
-
-interface SeriesBin {
-  bucketId: number;
-  atMs: number;
-  tokens: number;
-  cumulativeTokens: number;
-}
-
-interface RawTokenUsage {
-  outputTokens?: number;
-  reasoningOutputTokens?: number;
-  updatedAt?: string;
-}
-
-interface RawTurnTokenUsage {
-  outputTokens?: number;
-  reasoningTokens?: number;
-  usageStatus?: string;
-}
-
-interface TurnRecord {
-  id: string;
-  threadId: string;
-  providerThreadId: string | null;
-  ordinal: number;
-  status: string;
-  model: string | null;
-  startedAt: string | null;
-  startedAtMs: number | null;
-  completedAt: string | null;
-  completedAtMs: number | null;
-  tokenUsage: RawTokenUsage | null;
-  turnTokenUsage: RawTurnTokenUsage | null;
-  estimatedTokens: number;
-  accumulatedExactOutput: number;
-  lastSeenStepOutput: number;
-  lastSeenUsageUpdatedAt: string | null;
-  samples: OutputSample[];
-  samplesHead: number;
-  sparkBins: SparkBin[];
-  seriesBins: SeriesBin[];
-  seriesBucketMs: number;
-  seriesTrimmed: boolean;
-  firstTokenAtMs: number | null;
-  lastOutputAtMs: number | null;
-  firstSeenAtMs: number;
-  lastUpdatedAtMs: number;
-  version: number;
-  cachedMetrics: TurnMetrics | null;
-  cachedMetricsVersion: number;
-}
-
-interface TurnItemRecord {
-  id: string;
-  type: string | null;
-  status: string | null;
-  providerTurnId: string | null;
-  messageId: string | null;
-  toolNonExecutionKind: unknown;
-  startedAt: string | null;
-  startedAtMs: number | null;
-  completedAt: string | null;
-  completedAtMs: number | null;
-  updatedAt: string | null;
-  updatedAtMs: number | null;
-  observedTextLen: number;
-  observedInputLen: number;
-  _isTool: boolean;
-}
-
-interface ThreadState {
-  threadId: string;
-  title: string;
-  model: string | null;
-  turns: Map<string, TurnRecord>;
-  sortedTurnsCache: TurnRecord[] | null;
-  turnsOrderDirty: boolean;
-  items: Map<string, TurnItemRecord>;
-  itemsByTurn: Map<string, Map<string, TurnItemRecord>>;
-  runningTurnIds: Set<string>;
-  messageToTurn: Map<string, string>;
-  version: number;
-  cachedSummary: ThreadSummary | null;
-  cachedSummaryVersion: number;
-  cachedSummaryNowMs: number;
-  lastUpdatedAtMs: number;
-}
-
-function parseTimestampMs(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.length > 0) {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
+const isObj = (v: unknown): v is PlainObject =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const fin = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+const pos = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+const str = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : null);
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const round = (v: number, d: number) => Number(v.toFixed(d));
+const isRun = (s: string) => s === "running" || s === "pending";
+const ts = (v: unknown) =>
+  typeof v === "number" ? fin(v) : typeof v === "string" && v ? fin(Date.parse(v)) : null;
+const safeCall = <R>(fn: () => R): R | undefined => {
+  try {
+    return fn();
+  } catch {
+    return undefined;
   }
-  return null;
+};
+type Phase = "gen" | "tool";
+function mkPt(elapsedSec: number, tps: number, cumulativeTokens = 0, phase: Phase = "gen") {
+  return { elapsedSec, tps, cumulativeTokens, phase };
 }
+const historyEntryTps = (e: T.HistoryTurnEntry | undefined) =>
+  e ? (pos(e.decodeTps) ?? pos(e.genTps) ?? 0) : 0;
 
-function isPlainObject(value: unknown): value is PlainObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const EMPTY_SESSION = Object.assign(
+  objOf(
+    "turns inputTokens cachedInputTokens cacheCreationTokens outputTokens reasoningTokens otherTokens totalTokens",
+    0,
+  ),
+  objOf(
+    "cacheHitRate contextUsedTokens contextMaxTokens contextAutoCompactTokens contextUsedPercent toolUses durationMs cost updatedAtMs",
+    null,
+  ),
+  { usageSource: "none", isPartial: false },
+) as T.SessionMetrics;
+const emptySessionMetrics = (turns = 0): T.SessionMetrics => ({ ...EMPTY_SESSION, turns });
+const EMPTY_LB = Object.assign(
+  objOf("turns totalTokens totalGenMs totalTtftMs ttftCount peakTps lastSeenAtMs avgTps", 0),
+  { avgTtftMs: null },
+) as Omit<T.ModelLeaderboardEntry, "model">;
+const EMPTY_HIST_TURN = Object.assign(
+  objOf("ordinal activeToolCount rollingTps", 0),
+  objOf("reasoningTokens sparkBars", null),
+  objOf("isRunning waitingOnTool ttftPending", false),
+  { status: "completed" },
+);
 
-/**
- * Decodes T3 Code's compact ID table (`ids` array) on a parsed JSON frame.
- */
-export function decodeCompactIds<T>(frame: T): T {
-  if (!isPlainObject(frame) || frame.__t3IdsDecoded || !Array.isArray(frame.ids)) {
-    return frame;
-  }
-  const table = frame.ids;
-  const tableLen = table.length;
+const TURN_BASE = {
+  ...fill(0, "ordinal", "est", "sampled", "accExact", "lastStep", "sHead", "peakTps"),
+  ...fill(null as number | null, "startedAt", "completedAt", "lastSample", "firstTok"),
+  ...fill(null as string | null, "providerThreadId", "lastUsageAt"),
+  ...fill(null as PlainObject | null, "tokenUsage", "turnTokenUsage"),
+  status: "running",
+  promptDropped: false,
+  cachedMetrics: null as T.TurnMetrics | null,
+};
+const createTurn = (id: string, threadId: string, model: string | null, now: number) => ({
+  ...TURN_BASE,
+  id,
+  threadId,
+  model,
+  firstSeen: now,
+  updatedAt: now,
+  samples: [] as Array<{ atMs: number; tokens: number }>,
+  outputTimes: [] as number[],
+  ratePoints: [] as Array<{ atMs: number; tps: number; cum: number }>,
+});
+type TurnRecord = ReturnType<typeof createTurn>;
 
-  const hydrateObject = (obj: PlainObject): void => {
-    for (const key in obj) {
-      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
-      const val = obj[key];
-      if (typeof val === "number") {
-        if ((key === "id" || key.endsWith("Id")) && val >= 0 && val < tableLen) {
-          obj[key] = table[val];
-        }
-      } else if (Array.isArray(val) && key.endsWith("Ids")) {
-        for (let i = 0; i < val.length; i++) {
-          const idx = val[i];
-          if (typeof idx === "number" && idx >= 0 && idx < tableLen) {
-            val[i] = table[idx];
-          }
-        }
-      } else if ((key === "item" || key === "payload") && isPlainObject(val)) {
-        hydrateObject(val);
-      }
+const ITEM_BASE = {
+  ...fill(null as string | null, "type", "msgId"),
+  ...fill(null as number | null, "startedAt", "completedAt", "updatedAt"),
+  ...fill(0, "textLen", "textTok", "inTok"),
+  status: "running" as string | null,
+  nonExec: false,
+  isTool: false,
+};
+const createItem = (id: string, turnId: string | null = null) => ({ ...ITEM_BASE, id, turnId });
+type ItemRecord = ReturnType<typeof createItem>;
+
+const createThread = (threadId: string, now: number) => ({
+  ...fill(null as string | null, "model", "activePtId"),
+  threadId,
+  title: "",
+  turns: new Map<string, TurnRecord>(),
+  sortedTurns: null as TurnRecord[] | null,
+  items: new Map<string, ItemRecord>(),
+  itemsByTurn: new Map<string, Map<string, ItemRecord>>(),
+  runningIds: new Set<string>(),
+  msgToTurn: new Map<string, string>(),
+  frameText: new Map<string, { len: number; tokens: number }>(),
+  pThreads: new Map<string, PThread>(),
+  compactions: new Map<string, Compaction>(),
+  version: 0,
+  cachedSummary: null as { v: number; now: number; val: T.ThreadSummary } | null,
+  updatedAt: now,
+});
+type ThreadState = ReturnType<typeof createThread>;
+
+export function decodeCompactIds<F>(frame: F): F {
+  if (!isObj(frame) || frame.__t3IdsDecoded || !Array.isArray(frame.ids)) return frame;
+  const tbl = frame.ids;
+  const id = (v: unknown) => (typeof v === "number" && v >= 0 && v < tbl.length ? tbl[v] : v);
+  const walk = (o: PlainObject) => {
+    for (const [k, v] of Object.entries(o)) {
+      if (typeof v === "number" && (k === "id" || k.endsWith("Id"))) o[k] = id(v);
+      else if (Array.isArray(v) && k.endsWith("Ids")) v.forEach((x, i) => void (v[i] = id(x)));
+      else if ((k === "item" || k === "payload") && isObj(v)) walk(v);
     }
   };
-
-  const target = isPlainObject(frame.projection) ? frame.projection : frame;
-  for (const key in target) {
-    if (!Object.prototype.hasOwnProperty.call(target, key)) continue;
-    const val = target[key];
-    if (Array.isArray(val)) {
-      for (let i = 0; i < val.length; i++) {
-        if (isPlainObject(val[i])) hydrateObject(val[i]);
-      }
-    } else if (isPlainObject(val)) {
-      hydrateObject(val);
-    }
-  }
+  for (const v of Object.values(isObj(frame.projection) ? frame.projection : frame))
+    for (const el of Array.isArray(v) ? v : [v]) if (isObj(el)) walk(el);
   (frame as PlainObject).__t3IdsDecoded = true;
   return frame;
 }
-
-/**
- * CJK-aware token count estimator for live text-delta chunks before the
- * backend emits authoritative `tokenUsage` / `turnTokenUsage` numbers.
- */
 export function estimateTokensFromText(text: string): number {
-  if (typeof text !== "string" || text.length === 0) return 0;
-  let cjkChars = 0;
-  let otherChars = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    const isCjk =
-      (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0x3400 && code <= 0x4dbf) ||
-      (code >= 0x3000 && code <= 0x30ff) ||
-      (code >= 0xac00 && code <= 0xd7af) ||
-      (code >= 0xff00 && code <= 0xffef);
-    if (isCjk) cjkChars += 1;
-    else otherChars += 1;
-  }
-  return cjkChars / 1.5 + otherChars / 4;
+  if (typeof text !== "string" || !text.length) return 0;
+  const cjk = text.match(CJK_RE)?.length ?? 0;
+  return cjk / 1.5 + (text.length - cjk) / 4;
 }
-
-/**
- * Merges overlapping [startMs, endMs] intervals clipped to [clipStart, clipEnd],
- * returning total covered milliseconds.
- */
-export function sumMergedIntervals(
-  intervals: TimeInterval[],
-  clipStart: number,
-  clipEnd: number,
-): number {
-  if (!Array.isArray(intervals) || intervals.length === 0) return 0;
-  if (!Number.isFinite(clipStart) || !Number.isFinite(clipEnd) || clipEnd <= clipStart) {
-    return 0;
+function mergeIntervals(ivs: T.TimeInterval[], start: number, end: number): IntervalTuple[] {
+  if (!Array.isArray(ivs) || !ivs.length || !(end > start) || !Number.isFinite(start + end))
+    return [];
+  const clipped: IntervalTuple[] = [];
+  for (const { startMs, endMs } of ivs) {
+    const [s, e] = [Math.max(start, startMs), Math.min(end, endMs)];
+    if (Number.isFinite(s + e) && e > s) clipped.push([s, e]);
   }
-
-  const clipped: Array<[number, number]> = [];
-  for (const interval of intervals) {
-    const s = Math.max(clipStart, interval.startMs);
-    const e = Math.min(clipEnd, interval.endMs);
-    if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
-      clipped.push([s, e]);
-    }
-  }
-  if (clipped.length === 0) return 0;
-
   clipped.sort((a, b) => a[0] - b[0]);
-  let total = 0;
-  let curStart = clipped[0][0];
-  let curEnd = clipped[0][1];
-
-  for (let i = 1; i < clipped.length; i++) {
-    const [s, e] = clipped[i];
-    if (s <= curEnd) {
-      if (e > curEnd) curEnd = e;
-    } else {
-      total += curEnd - curStart;
-      curStart = s;
-      curEnd = e;
-    }
-  }
-  total += curEnd - curStart;
-  return total;
+  return clipped.reduce<IntervalTuple[]>((out, cur) => {
+    const prev = out[out.length - 1];
+    if (prev && cur[0] <= prev[1]) prev[1] = Math.max(prev[1], cur[1]);
+    else out.push(cur);
+    return out;
+  }, []);
 }
+export const sumMergedIntervals = (ivs: T.TimeInterval[], s: number, e: number): number =>
+  mergeIntervals(ivs, s, e).reduce((t, [a, b]) => t + b - a, 0);
+const sumMergedUpTo = (m: IntervalTuple[], u: number) =>
+  m.reduce((t, [s, e]) => (s < u ? t + Math.min(e, u) - s : t), 0);
 
-function extractModelText(item: PlainObject): string {
-  if (typeof item.type !== "string" || !MODEL_OUTPUT_ITEM_TYPES.has(item.type)) return "";
-  if (typeof item.text === "string") return item.text;
-  if (typeof item.markdown === "string") return item.markdown;
-  return "";
-}
-
-function extractToolInputText(item: PlainObject): string {
-  if (typeof item.type !== "string" || MODEL_OUTPUT_ITEM_TYPES.has(item.type)) return "";
-  if (NON_TOOL_ITEM_TYPES.has(item.type)) return "";
-  if (item.type === "command_execution") {
-    return typeof item.input === "string" ? item.input : "";
-  }
-  if (item.type === "file_change") {
-    if (typeof item.newStr === "string" && item.newStr.length > 0) return item.newStr;
-    if (typeof item.diffStr === "string" && item.diffStr.length > 0) return item.diffStr;
-    return typeof item.fileName === "string" ? item.fileName : "";
-  }
-  if (item.type === "file_search") {
-    return typeof item.pattern === "string" ? item.pattern : "";
-  }
-  if (item.type === "web_search") {
-    if (typeof item.query === "string" && item.query.length > 0) return item.query;
-    if (Array.isArray(item.patterns)) {
-      return item.patterns.filter((p): p is string => typeof p === "string").join(" ");
-    }
-    return "";
-  }
-  if (item.type === "subagent") {
-    return typeof item.prompt === "string" ? item.prompt : "";
-  }
-  if (
-    item.type === "dynamic_tool" ||
-    item.type === "dynamic_tool_call" ||
-    item.type === "mcp_tool_call"
-  ) {
-    if (typeof item.input === "string" && item.input.length > 0) return item.input;
-    if (typeof item.arguments === "string" && item.arguments.length > 0) return item.arguments;
-    if (isPlainObject(item.input) || Array.isArray(item.input)) {
-      try {
-        return JSON.stringify(item.input);
-      } catch {
-        return "";
-      }
-    }
-    if (isPlainObject(item.arguments)) {
-      try {
-        return JSON.stringify(item.arguments);
-      } catch {
-        return "";
-      }
-    }
-    if (typeof item.viewedImagePath === "string") return item.viewedImagePath;
+function extractToolInputText(it: PlainObject): string {
+  const type = str(it.type);
+  if (!type || MODEL_OUT_TYPES.has(type) || NON_TOOL_TYPES.has(type)) return "";
+  if (TOOL_TEXT_FIELDS[type])
+    return TOOL_TEXT_FIELDS[type].map((f) => str(it[f])).find(Boolean) ?? "";
+  if (type === "web_search")
+    return (
+      str(it.query) ??
+      (Array.isArray(it.patterns) ? it.patterns.filter((p) => typeof p === "string").join(" ") : "")
+    );
+  if (type === "dynamic_tool" || type === "dynamic_tool_call" || type === "mcp_tool_call") {
+    const s = str(it.input) ?? str(it.arguments);
+    const raw =
+      isObj(it.input) || Array.isArray(it.input)
+        ? it.input
+        : isObj(it.arguments)
+          ? it.arguments
+          : null;
+    return s ?? (raw ? safeCall(() => JSON.stringify(raw)) : null) ?? str(it.viewedImagePath) ?? "";
   }
   return "";
 }
-
-function isToolItem(item: TurnItemRecord): boolean {
-  if (typeof item.type !== "string") return false;
-  if (NON_TOOL_ITEM_TYPES.has(item.type)) return false;
-  if (item.toolNonExecutionKind) return false;
-  return true;
+export function formatModelName(m: string | null | undefined): string {
+  const t = typeof m === "string" ? m.trim() : "";
+  return !t ? "Unknown Model" : t.slice(t.lastIndexOf("/") + 1) || t;
 }
-
-export function formatModelName(model: string | null | undefined): string {
-  if (!model || typeof model !== "string") return "Unknown Model";
-  const trimmed = model.trim();
-  if (!trimmed) return "Unknown Model";
-  const slashIdx = trimmed.lastIndexOf("/");
-  return slashIdx >= 0 && slashIdx < trimmed.length - 1 ? trimmed.slice(slashIdx + 1) : trimmed;
-}
-
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return "0.0s";
-  const totalSeconds = ms / 1000;
-  if (totalSeconds < 60) {
-    return `${totalSeconds.toFixed(1)}s`;
-  }
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = Math.floor(totalSeconds % 60);
-  return `${mins}m ${secs}s`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(ms / 60_000)}m ${Math.floor((ms / 1000) % 60)}s`;
 }
-
 export function formatTtft(ms: number | null | undefined): string {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
   if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 10000) return `${(ms / 1000).toFixed(1)}s`;
-  return formatDuration(ms);
+  return ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : formatDuration(ms);
 }
-
-export function formatTokens(count: number): string {
-  if (!Number.isFinite(count) || count <= 0) return "0";
-  if (count >= 100000) return `${(count / 1000).toFixed(0)}k`;
-  if (count >= 10000) return `${(count / 1000).toFixed(1)}k`;
-  return Math.round(count).toLocaleString();
+export function formatTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 999_500) return `${(n / 1_000_000).toFixed(1)}m`;
+  if (n >= 100_000) return `${(n / 1000).toFixed(0)}k`;
+  return n >= 10_000 ? `${(n / 1000).toFixed(1)}k` : Math.round(n).toLocaleString();
 }
+export const formatTps = (tps: number): string =>
+  Number.isFinite(tps) && tps > 0 ? (tps >= 1000 ? tps.toFixed(0) : tps.toFixed(1)) : "0.0";
 
-export function formatTps(tps: number): string {
-  if (!Number.isFinite(tps) || tps <= 0) return "0.0";
-  if (tps >= 1000) return tps.toFixed(0);
-  return tps.toFixed(1);
+function lowerBound(arr: number[], target: number, strict = false): number {
+  let [lo, hi] = [0, arr.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (strict ? arr[mid] <= target : arr[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
-
-function mergeIntervals(
-  intervals: TimeInterval[],
-  clipStart: number,
-  clipEnd: number,
-): Array<[number, number]> {
-  if (!Array.isArray(intervals) || intervals.length === 0) return [];
-  if (!Number.isFinite(clipStart) || !Number.isFinite(clipEnd) || clipEnd <= clipStart) {
-    return [];
+function insertOutputTime(turn: TurnRecord, atMs: number): void {
+  const t = turn.outputTimes;
+  if (!t.length || atMs > t[t.length - 1]) t.push(atMs);
+  else if (atMs < t[t.length - 1]) {
+    const i = lowerBound(t, atMs);
+    if (t[i] !== atMs) t.splice(i, 0, atMs);
   }
-  const clipped: Array<[number, number]> = [];
-  for (const interval of intervals) {
-    const s = Math.max(clipStart, interval.startMs);
-    const e = Math.min(clipEnd, interval.endMs);
-    if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
-      clipped.push([s, e]);
-    }
-  }
-  if (clipped.length === 0) return [];
-  clipped.sort((a, b) => a[0] - b[0]);
-  const merged: Array<[number, number]> = [clipped[0]];
-  for (let i = 1; i < clipped.length; i++) {
-    const prev = merged[merged.length - 1];
-    const [s, e] = clipped[i];
-    if (s <= prev[1]) {
-      if (e > prev[1]) prev[1] = e;
-    } else {
-      merged.push([s, e]);
-    }
-  }
-  return merged;
+  if (t.length > OUTPUT_TIME_RETENTION) t.splice(0, t.length - OUTPUT_TIME_RETENTION);
 }
-
-interface BuildSeriesParams {
-  turn: TurnRecord;
-  startMs: number;
-  endMs: number;
-  firstTokenAtMs: number | null;
-  toolIntervals: TimeInterval[];
-  outputTokens: number;
-  genTps: number;
-  decodeTps: number;
-  isRunning: boolean;
+function trailingTokens(turn: TurnRecord, atMs: number): number {
+  let tok = 0;
+  for (let i = turn.samples.length - 1; i >= turn.sHead; i--) {
+    const s = turn.samples[i];
+    if (s.atMs <= atMs - ROLLING_WINDOW_MS) break;
+    if (s.atMs <= atMs) tok += s.tokens;
+  }
+  return tok;
 }
-
-function buildTpsSeries({
-  turn,
-  startMs,
-  endMs,
-  firstTokenAtMs,
-  toolIntervals,
-  outputTokens,
-  genTps,
-  decodeTps,
-  isRunning,
-}: BuildSeriesParams): TpsSeriesPoint[] {
-  const wallMs = Math.max(0, endMs - startMs);
-  if (wallMs < 150) return [];
-
-  const mergedTools = mergeIntervals(toolIntervals, startMs, endMs);
-  const inToolAt = (atMs: number): boolean => {
-    for (let i = 0; i < mergedTools.length; i++) {
-      if (atMs >= mergedTools[i][0] && atMs <= mergedTools[i][1]) return true;
+function refreshRatePoints(t: TurnRecord, now: number, createIfEmpty: boolean): void {
+  const pts = t.ratePoints;
+  if (!Number.isFinite(now) || (!pts.length && !createIfEmpty)) return;
+  const atMs = Math.max(t.startedAt ?? now, now);
+  const tpsAt = (x: number) => round(trailingTokens(t, x) / (ROLLING_WINDOW_MS / 1000), 1);
+  const tps = tpsAt(atMs);
+  const cum = Math.max(Math.round(t.est), Math.round(t.accExact));
+  const last = pts[pts.length - 1];
+  const push = (a: number, r: number, c: number) => pts.push({ atMs: a, tps: r, cum: c });
+  if (!last) push(atMs, tps, cum);
+  else if (atMs - last.atMs >= SERIES_SAMPLE_MS) {
+    if (atMs - last.atMs > ROLLING_WINDOW_MS) {
+      const dec = last.atMs + ROLLING_WINDOW_MS;
+      if (last.tps > 0 && dec < atMs) push(dec, tpsAt(dec), last.cum);
+      const pre = atMs - SERIES_SAMPLE_MS;
+      if (tps > 0 && pre > (last.tps > 0 ? dec : last.atMs)) push(pre, tpsAt(pre), last.cum);
     }
-    return false;
-  };
-
-  const rawBins = turn.seriesBins;
-  const bucketMs = turn.seriesBucketMs || SERIES_BASE_BUCKET_MS;
-
-  if (rawBins.length > 0) {
-    // While running, quantize the chart strictly to completed 1-second buckets so
-    // the curve updates once per second without sub-second burst jitter.
-    const liveBucketId = Math.floor(endMs / bucketMs);
-    const effectiveEndMs = isRunning ? Math.max(startMs, liveBucketId * bucketMs) : endMs;
-    const activeBins = isRunning ? rawBins.filter((b) => b.bucketId < liveBucketId) : rawBins;
-
-    if (activeBins.length === 0) {
-      return [];
-    }
-
-    const estTotal = turn.estimatedTokens > 0 ? turn.estimatedTokens : 0;
-    const scale =
-      !isRunning &&
-      estTotal > 0 &&
-      outputTokens > 0 &&
-      typeof turn.turnTokenUsage?.outputTokens === "number" &&
-      turn.turnTokenUsage.outputTokens > 0
-        ? outputTokens / estTotal
-        : 1;
-
-    const points: TpsSeriesPoint[] = [];
-    const firstBinAt = Math.max(startMs, activeBins[0].atMs);
-    const joinedMidTurn =
-      firstBinAt - startMs > 12000 ||
-      (firstTokenAtMs !== null && firstBinAt - firstTokenAtMs > 3000);
-    if (!turn.seriesTrimmed && !joinedMidTurn && firstBinAt - startMs >= 200) {
-      points.push({
-        elapsedSec: 0,
-        tps: 0,
-        cumulativeTokens: 0,
-        phase: "gen",
-      });
-    }
-
-    const rawRates = activeBins.map((bin, idx) => {
-      const isFinalPartial = !isRunning && idx === activeBins.length - 1;
-      const binStartMs = bin.bucketId * bucketMs;
-      const spanMs = isFinalPartial
-        ? Math.max(200, Math.min(bucketMs, Math.max(effectiveEndMs, bin.atMs) - binStartMs))
-        : bucketMs;
-      return (bin.tokens * scale) / (spanMs / 1000);
-    });
-
-    for (let i = 0; i < activeBins.length; i++) {
-      const bin = activeBins[i];
-      const prevRate = i > 0 ? rawRates[i - 1] : rawRates[i];
-      const nextRate = i < activeBins.length - 1 ? rawRates[i + 1] : rawRates[i];
-      const smoothed = prevRate * 0.2 + rawRates[i] * 0.6 + nextRate * 0.2;
-      const binDisplayAt = isRunning ? (bin.bucketId + 1) * bucketMs : bin.atMs;
-      const clampedAt = Math.max(startMs, Math.min(effectiveEndMs, binDisplayAt));
-      points.push({
-        elapsedSec: Number(((clampedAt - startMs) / 1000).toFixed(2)),
-        tps: Number(smoothed.toFixed(1)),
-        cumulativeTokens: Math.round(bin.cumulativeTokens * scale),
-        phase: inToolAt(clampedAt) ? "tool" : "gen",
-      });
-
-      if (i < activeBins.length - 1) {
-        const nextAt = isRunning
-          ? (activeBins[i + 1].bucketId + 1) * bucketMs
-          : activeBins[i + 1].atMs;
-        for (let j = 0; j < mergedTools.length; j++) {
-          const [ts, te] = mergedTools[j];
-          if (ts > clampedAt && te < nextAt && te - ts >= 300) {
-            const mid = (ts + te) / 2;
-            points.push({
-              elapsedSec: Number(((mid - startMs) / 1000).toFixed(2)),
-              tps: 0,
-              cumulativeTokens: Math.round(bin.cumulativeTokens * scale),
-              phase: "tool",
-            });
-          }
-        }
-      }
-    }
-
-    if (isRunning) {
-      const lastBucketId = activeBins[activeBins.length - 1].bucketId;
-      const missingBuckets = Math.min(SERIES_MAX_BINS, liveBucketId - 1 - lastBucketId);
-      if (missingBuckets > 0) {
-        const lastTps = points.length > 0 ? points[points.length - 1].tps : 0;
-        for (let step = 1; step <= missingBuckets; step++) {
-          const stepAt = Math.max(
-            startMs,
-            Math.min(effectiveEndMs, (lastBucketId + step + 1) * bucketMs),
-          );
-          const phase: "gen" | "tool" = inToolAt(stepAt) ? "tool" : "gen";
-          const decayedTps =
-            phase === "tool" ? 0 : step === 1 ? Number((lastTps * 0.35).toFixed(1)) : 0;
-          points.push({
-            elapsedSec: Number(((stepAt - startMs) / 1000).toFixed(2)),
-            tps: decayedTps,
-            cumulativeTokens: Math.round(outputTokens),
-            phase,
-          });
-        }
-      }
-    }
-
-    points.sort((a, b) => a.elapsedSec - b.elapsedSec);
-    const monotonic: TpsSeriesPoint[] = [];
-    for (let i = 0; i < points.length; i++) {
-      const pt = points[i];
-      if (
-        monotonic.length > 0 &&
-        pt.elapsedSec - monotonic[monotonic.length - 1].elapsedSec < 0.01
-      ) {
-        monotonic[monotonic.length - 1] = pt;
-      } else {
-        monotonic.push(pt);
-      }
-    }
-
-    if (monotonic.length === 1) {
-      const only = monotonic[0];
-      const anchorSec = joinedMidTurn ? Math.max(0, Number((only.elapsedSec - 1).toFixed(2))) : 0;
-      monotonic.unshift({
-        elapsedSec: anchorSec,
-        tps: !joinedMidTurn && only.elapsedSec > 0.25 ? 0 : only.tps,
-        cumulativeTokens: joinedMidTurn ? only.cumulativeTokens : 0,
-        phase: "gen",
-      });
-    }
-
-    if (monotonic.length > SERIES_MAX_BINS) {
-      return monotonic.slice(monotonic.length - SERIES_MAX_BINS);
-    }
-
-    return monotonic;
-  }
-
-  const steadyRate = decodeTps > 0 ? decodeTps : genTps;
-  if (outputTokens <= 0 || steadyRate <= 0) return [];
-
-  const pts: TpsSeriesPoint[] = [];
-  const hasRealisticTtft =
-    firstTokenAtMs !== null && firstTokenAtMs > startMs && firstTokenAtMs - startMs <= 30000;
-  const ttftEnd = hasRealisticTtft ? Math.max(startMs, Math.min(endMs, firstTokenAtMs)) : startMs;
-  const rate = Number(steadyRate.toFixed(1));
-  const genSpanMs = Math.max(1, wallMs - sumMergedIntervals(toolIntervals, startMs, endMs));
-
-  const addPoint = (atMs: number, tpsVal: number, phase: "gen" | "tool"): void => {
-    const clamped = Math.max(startMs, Math.min(endMs, atMs));
-    const elapsedSec = Number(((clamped - startMs) / 1000).toFixed(2));
-    const genSoFar = Math.max(
-      0,
-      clamped - startMs - sumMergedIntervals(toolIntervals, startMs, clamped),
-    );
-    const cumulativeTokens = Math.min(
-      Math.round(outputTokens),
-      Math.round((genSoFar / genSpanMs) * outputTokens),
-    );
-    pts.push({ elapsedSec, tps: tpsVal, cumulativeTokens, phase });
-  };
-
-  if (ttftEnd - startMs >= 200) {
-    addPoint(startMs, 0, "gen");
-    addPoint(ttftEnd, rate, "gen");
-  } else {
-    addPoint(startMs, rate, "gen");
-  }
-
-  for (const [ts, te] of mergedTools) {
-    if (te - ts < 250 || te <= ttftEnd) continue;
-    const effStart = Math.max(ts, ttftEnd);
-    if (effStart > ttftEnd) addPoint(effStart, rate, "gen");
-    const dipIn = effStart + Math.min(100, (te - effStart) * 0.2);
-    const dipOut = te - Math.min(100, (te - effStart) * 0.2);
-    addPoint(dipIn, 0, "tool");
-    if (dipOut > dipIn + 20) addPoint(dipOut, 0, "tool");
-    if (te < endMs) addPoint(te, rate, "gen");
-  }
-
-  addPoint(endMs, inToolAt(endMs) ? 0 : rate, inToolAt(endMs) ? "tool" : "gen");
-
-  // Strictly sort & deduplicate by ascending elapsedSec so snapshot curves can never loop backwards
-  pts.sort((a, b) => a.elapsedSec - b.elapsedSec);
-  const monotonicPts: TpsSeriesPoint[] = [];
-  for (let i = 0; i < pts.length; i++) {
-    const pt = pts[i];
-    if (
-      monotonicPts.length > 0 &&
-      pt.elapsedSec - monotonicPts[monotonicPts.length - 1].elapsedSec < 0.02
-    ) {
-      monotonicPts[monotonicPts.length - 1] = pt;
-    } else {
-      monotonicPts.push(pt);
-    }
-  }
-  return monotonicPts;
+    push(atMs, tps, cum);
+  } else if (atMs >= last.atMs) Object.assign(last, { tps, cum });
+  t.peakTps = Math.max(t.peakTps, tps);
+  const cut = atMs - SERIES_WINDOW_MS - SERIES_SAMPLE_MS;
+  while (pts.length > SERIES_MAX_POINTS || (pts.length && pts[0].atMs < cut)) pts.shift();
 }
+const compactSeries = (pts: T.TpsSeriesPoint[], minGap: number) =>
+  pts
+    .sort((a, b) => a.elapsedSec - b.elapsedSec)
+    .reduce<T.TpsSeriesPoint[]>((out, pt) => {
+      if (out.length && pt.elapsedSec - out[out.length - 1].elapsedSec < minGap)
+        out[out.length - 1] = pt;
+      else out.push(pt);
+      return out;
+    }, []);
 
-function computeTurnMetrics(
-  turn: TurnRecord,
-  toolItems: Iterable<TurnItemRecord> | null,
-  nowMs: number,
-): TurnMetrics {
-  const startMs =
-    (typeof turn.startedAtMs === "number" ? turn.startedAtMs : parseTimestampMs(turn.startedAt)) ??
-    turn.firstSeenAtMs ??
-    nowMs;
-  const isRunning = turn.status === "running" || turn.status === "pending";
-  const endMs = isRunning
-    ? Math.max(nowMs, startMs)
-    : ((typeof turn.completedAtMs === "number"
-        ? turn.completedAtMs
-        : parseTimestampMs(turn.completedAt)) ??
-      turn.lastUpdatedAtMs ??
-      Math.max(nowMs, startMs));
-
-  const wallMs = Math.max(0, endMs - startMs);
-
-  const toolIntervals: TimeInterval[] = [];
-  let activeToolCount = 0;
-  const liveObservedFirstToken = typeof turn.firstTokenAtMs === "number";
-  let firstTokenAtMs = liveObservedFirstToken ? turn.firstTokenAtMs : null;
-
-  if (toolItems) {
-    for (const item of toolItems) {
-      if (!item) continue;
-      const itemStart =
-        typeof item.startedAtMs === "number" ? item.startedAtMs : parseTimestampMs(item.startedAt);
-
-      const hasObservedOutput = item.observedTextLen > 0 || item.observedInputLen > 0;
-      if (
-        itemStart !== null &&
-        itemStart >= startMs &&
-        ((item.type && MODEL_OUTPUT_ITEM_TYPES.has(item.type)) || item._isTool) &&
-        (!isRunning || hasObservedOutput) &&
-        (firstTokenAtMs === null || itemStart < firstTokenAtMs)
-      ) {
-        firstTokenAtMs = itemStart;
-      }
-
-      if (!item._isTool) continue;
-      const itemUpdated =
-        typeof item.updatedAtMs === "number" ? item.updatedAtMs : parseTimestampMs(item.updatedAt);
-      const tStart = itemStart ?? itemUpdated;
-      if (tStart === null) continue;
-      const itemCompleted =
-        typeof item.completedAtMs === "number"
-          ? item.completedAtMs
-          : parseTimestampMs(item.completedAt);
-      const itemActive =
-        item.status !== null && ACTIVE_ITEM_STATUSES.has(item.status) && itemCompleted === null;
-      if (itemActive && isRunning) activeToolCount += 1;
-      const tEnd = itemCompleted ?? (itemActive ? nowMs : itemUpdated);
-      if (tEnd !== null && tEnd > tStart) {
-        toolIntervals.push({ startMs: tStart, endMs: tEnd });
-      }
+function computeTurnMetrics(t: TurnRecord, items: Iterable<ItemRecord> | null, now: number) {
+  const start = t.startedAt ?? t.firstSeen ?? now;
+  const [run, floor] = [isRun(t.status), Math.max(now, start)];
+  const end = run ? floor : (t.completedAt ?? t.updatedAt ?? floor);
+  const wallMs = Math.max(0, end - start);
+  const [toolIvs, starts]: [T.TimeInterval[], number[]] = [[], []];
+  let actTools = 0;
+  const liveFirst = typeof t.firstTok === "number";
+  let firstTok = liveFirst ? t.firstTok : null;
+  for (const it of items ?? []) {
+    const s0 = it.startedAt;
+    const isOut = Boolean(it.type && MODEL_OUT_TYPES.has(it.type));
+    if (s0 !== null && s0 >= start) {
+      if ((isOut || it.isTool) && (!run || it.textLen > 0 || it.inTok > 0))
+        firstTok = firstTok === null ? s0 : Math.min(firstTok, s0);
+      if (isOut && s0 <= end) starts.push(s0);
     }
+    if (!it.isTool) continue;
+    const ts0 = s0 ?? it.updatedAt;
+    if (ts0 === null) continue;
+    const act = it.status !== null && ACTIVE_STATUSES.has(it.status) && it.completedAt === null;
+    if (act && run) actTools += 1;
+    const te0 = it.completedAt ?? (act ? now : it.updatedAt);
+    if (te0 !== null && te0 > ts0) toolIvs.push({ startMs: ts0, endMs: te0 });
   }
-
-  if (firstTokenAtMs !== null) {
-    if (firstTokenAtMs < startMs) firstTokenAtMs = startMs;
-    if (firstTokenAtMs > endMs) firstTokenAtMs = endMs;
+  if (firstTok !== null) {
+    firstTok = clamp(firstTok, start, end);
+    const dt = firstTok - start;
+    const exOut = fin(t.turnTokenUsage?.outputTokens) ?? fin(t.tokenUsage?.outputTokens) ?? 0;
+    const tail = exOut / (Math.max(1, end - firstTok) / 1000);
+    if (!liveFirst && !run && dt > 30_000 && (tail > 800 || dt > wallMs * 0.5)) firstTok = null;
   }
-
-  // Guard against partial snapshots (visibleTurnItems omitting early items of a long turn)
-  if (!liveObservedFirstToken && !isRunning && firstTokenAtMs !== null) {
-    const derivedTtft = firstTokenAtMs - startMs;
-    const tailMs = Math.max(1, endMs - firstTokenAtMs);
-    const exactOut = turn.turnTokenUsage?.outputTokens ?? turn.tokenUsage?.outputTokens ?? 0;
-    const impliedTailTps = exactOut > 0 ? exactOut / (tailMs / 1000) : 0;
-    if (derivedTtft > 30000 && (impliedTailTps > 800 || derivedTtft > wallMs * 0.5)) {
-      firstTokenAtMs = null;
-    }
-  }
-
-  const ttftPending = isRunning && firstTokenAtMs === null;
-  const ttftMs = firstTokenAtMs !== null ? Math.max(0, firstTokenAtMs - startMs) : null;
-  const liveTtftMs = ttftPending ? Math.max(0, nowMs - startMs) : ttftMs;
-
-  const toolWaitMs = sumMergedIntervals(toolIntervals, startMs, endMs);
-  let genMs = Math.max(0, wallMs - toolWaitMs);
-  let toolExcluded = toolWaitMs > 0;
-  if (genMs < 200 && wallMs >= 200) {
-    genMs = wallMs;
-    toolExcluded = false;
-  }
-
+  const ttftPending = run && firstTok === null;
+  const ttftMs = firstTok !== null ? Math.max(0, firstTok - start) : null;
+  const tools = mergeIntervals(toolIvs, start, end);
+  const toolWaitMs = sumMergedUpTo(tools, end);
+  const rawGen = Math.max(0, wallMs - toolWaitMs);
+  const tooShort = rawGen < 200 && wallMs >= 200;
+  const genMs = tooShort ? wallMs : rawGen;
+  if (starts.length > 1) starts.sort((a, b) => a - b);
   let decodeMs: number | null = null;
-  if (firstTokenAtMs !== null) {
-    const toolWaitAfterFirst = sumMergedIntervals(toolIntervals, firstTokenAtMs, endMs);
-    decodeMs = Math.max(0, endMs - firstTokenAtMs - toolWaitAfterFirst);
-  }
-
-  const exactTurnOutput =
-    typeof turn.turnTokenUsage?.outputTokens === "number" &&
-    Number.isFinite(turn.turnTokenUsage.outputTokens)
-      ? turn.turnTokenUsage.outputTokens
-      : null;
-
-  const exactLiveOutput =
-    typeof turn.accumulatedExactOutput === "number" &&
-    Number.isFinite(turn.accumulatedExactOutput) &&
-    turn.accumulatedExactOutput > 0
-      ? turn.accumulatedExactOutput
-      : typeof turn.tokenUsage?.outputTokens === "number" &&
-          Number.isFinite(turn.tokenUsage.outputTokens)
-        ? turn.tokenUsage.outputTokens
-        : null;
-
-  const estOutput = turn.estimatedTokens > 0 ? turn.estimatedTokens : 0;
-
-  let outputTokens = 0;
-  let isEstimated = false;
-  let tokenSource: TokenSource = "none";
-
-  if (exactTurnOutput !== null && exactTurnOutput > 0) {
-    outputTokens = exactTurnOutput;
-    isEstimated = turn.turnTokenUsage?.usageStatus === "partial";
-    tokenSource = "turnTokenUsage";
-  } else if (!isRunning && exactLiveOutput !== null && exactLiveOutput > 0) {
-    outputTokens = exactLiveOutput;
-    isEstimated = false;
-    tokenSource = "tokenUsage";
-  } else if (isRunning) {
-    if (exactLiveOutput !== null && exactLiveOutput >= estOutput) {
-      outputTokens = exactLiveOutput;
-      isEstimated = true;
-      tokenSource = "liveTokenUsage";
-    } else if (estOutput > 0) {
-      outputTokens = estOutput;
-      isEstimated = true;
-      tokenSource = "textDeltaEstimate";
-    } else if (exactLiveOutput !== null) {
-      outputTokens = exactLiveOutput;
-      isEstimated = true;
-      tokenSource = "liveTokenUsage";
+  if (firstTok !== null) {
+    const mk = t.outputTimes.length ? t.outputTimes : starts;
+    let d = Math.max(0, end - firstTok);
+    for (let i = 0; i < tools.length; i++) {
+      const [a, b] = tools[i];
+      d -= Math.max(0, b - Math.max(a, firstTok));
+      if (b < firstTok || b >= end) continue;
+      const nxt = tools[i + 1]?.[0] ?? end;
+      const f = mk[lowerBound(mk, b, true)];
+      const fallback = run && i === tools.length - 1 ? Math.min(end, nxt) : b;
+      d -= Math.max(0, (f !== undefined && f <= nxt ? f : fallback) - b);
     }
-  } else if (estOutput > 0) {
-    outputTokens = estOutput;
-    isEstimated = true;
-    tokenSource = "textDeltaEstimate";
+    decodeMs = Math.max(0, d);
   }
-
-  const reasoningTokens =
-    turn.turnTokenUsage?.reasoningTokens ?? turn.tokenUsage?.reasoningOutputTokens ?? null;
-
-  const minDurationMs = 150;
-  const genTps = genMs >= minDurationMs && outputTokens > 0 ? outputTokens / (genMs / 1000) : 0;
-  const wallTps = wallMs >= minDurationMs && outputTokens > 0 ? outputTokens / (wallMs / 1000) : 0;
+  const exT = pos(t.turnTokenUsage?.outputTokens);
+  const exL = pos(t.accExact) ?? fin(t.tokenUsage?.outputTokens);
+  const est = pos(t.est) ?? 0;
+  const [out, isEstimated, tokenSource]: [number, boolean, T.TokenSource] =
+    exT !== null
+      ? [exT, t.turnTokenUsage?.usageStatus === "partial", "turnTokenUsage"]
+      : !run && exL !== null && exL > 0
+        ? [exL, false, "tokenUsage"]
+        : run && exL !== null && (exL >= est || !est)
+          ? [exL, false, "liveTokenUsage"]
+          : est > 0
+            ? [est, true, "textDeltaEstimate"]
+            : [0, false, "none"];
+  const reas = fin(t.turnTokenUsage?.reasoningTokens) ?? fin(t.tokenUsage?.reasoningOutputTokens);
+  const rate = (ms: number) => (ms >= 150 && out > 0 ? out / (ms / 1000) : 0);
+  const genTps = rate(genMs);
   const decodeTps =
-    decodeMs !== null && decodeMs >= minDurationMs && outputTokens > 0
-      ? outputTokens / (decodeMs / 1000)
+    decodeMs !== null && out > 0 && (run || decodeMs >= 150)
+      ? out / ((run ? Math.max(decodeMs, 1000) : decodeMs) / 1000)
       : 0;
-
-  let rollingTps = 0;
-  const samplesHead = turn.samplesHead || 0;
-  if (isRunning && turn.samples.length > samplesHead) {
-    const cutoff = nowMs - ROLLING_WINDOW_MS;
-    let windowTokens = 0;
-    let earliestMs = nowMs;
-    for (let i = turn.samples.length - 1; i >= samplesHead; i--) {
-      const s = turn.samples[i];
-      if (s.atMs < cutoff) break;
-      windowTokens += s.tokens;
-      const sampleStart = s.atMs - (s.durationMs || 0);
-      if (sampleStart < earliestMs) earliestMs = sampleStart;
-    }
-    const spanMs = Math.max(400, nowMs - earliestMs);
-    if (windowTokens > 0) {
-      rollingTps = windowTokens / (spanMs / 1000);
+  const tps = decodeTps > 0 ? decodeTps : genTps;
+  if (run) refreshRatePoints(t, end, t.samples.length > t.sHead);
+  const sec = (x: number) => round((x - start) / 1000, 2);
+  const inTool = (x: number) => tools.some(([a, b]) => x >= a && x <= b);
+  let tpsSeries: T.TpsSeriesPoint[] = [];
+  if (wallMs >= 150) {
+    if (t.ratePoints.length) {
+      const pts: T.TpsSeriesPoint[] = [];
+      for (const p of t.ratePoints) {
+        if (p.atMs < start - 50 || p.atMs > end + 50) continue;
+        const c = clamp(p.atMs, start, end);
+        pts.push(mkPt(sec(c), p.tps, p.cum, inTool(c) ? "tool" : "gen"));
+      }
+      tpsSeries = compactSeries(pts, 0.01).slice(-SERIES_MAX_POINTS);
+    } else if (!run && out > 0 && tps > 0) {
+      const pts: T.TpsSeriesPoint[] = [];
+      const ttftEnd = ttftMs !== null && ttftMs > 0 && ttftMs <= 30_000 ? firstTok! : start;
+      const [r, genSpan, outR] = [round(tps, 1), Math.max(1, wallMs - toolWaitMs), Math.round(out)];
+      const add = (at: number, v: number, ph: Phase = "gen") => {
+        const c = clamp(at, start, end);
+        const cum = Math.round((Math.max(0, c - start - sumMergedUpTo(tools, c)) / genSpan) * out);
+        pts.push(mkPt(sec(c), v, Math.min(outR, cum), ph));
+      };
+      const edge = (a: number, b: number, v: number, ph: Phase = "gen") =>
+        b - a > 60 && add(b - 30, v, ph);
+      if (ttftEnd - start >= 200) {
+        add(start, 0);
+        edge(start, ttftEnd, 0);
+        add(ttftEnd, r);
+      } else add(start, r);
+      for (const [a, b] of tools) {
+        if (b - a < 250 || b <= ttftEnd) continue;
+        const eff = Math.max(a, ttftEnd);
+        edge(ttftEnd, eff, r);
+        add(eff, 0, "tool");
+        edge(eff, b, 0, "tool");
+        if (b < end) add(b, r);
+      }
+      const et = inTool(end);
+      add(end, et ? 0 : r, et ? "tool" : "gen");
+      tpsSeries = compactSeries(pts, 0.02);
     }
   }
-
-  // Use industry-standard Decode TPS (excluding TTFT & tool wait) as the primary metric,
-  // falling back to genTps when decodeMs is not yet established (<150ms or omitted TTFT).
-  const displayTps = decodeTps > 0 ? decodeTps : genTps;
-
-  let sparkBars: number[] | null = null;
-  if (turn.sparkBins.length > 0) {
-    let maxTok = 0;
-    for (let i = 0; i < turn.sparkBins.length; i++) {
-      if (turn.sparkBins[i].tokens > maxTok) maxTok = turn.sparkBins[i].tokens;
-    }
-    if (maxTok > 0) {
-      sparkBars = turn.sparkBins.map((b) =>
-        Math.max(18, Math.min(100, Math.round((b.tokens / maxTok) * 100))),
-      );
-    }
-  }
-
-  const tpsSeries = buildTpsSeries({
-    turn,
-    startMs,
-    endMs,
-    firstTokenAtMs,
-    toolIntervals,
-    outputTokens,
-    genTps,
-    decodeTps,
-    isRunning,
-  });
-
   return {
-    turnId: turn.id,
-    threadId: turn.threadId,
-    ordinal: turn.ordinal ?? 0,
-    model: formatModelName(turn.model),
-    rawModel: turn.model || null,
-    status: turn.status,
-    isRunning,
-    waitingOnTool: isRunning && activeToolCount > 0,
-    activeToolCount,
-    outputTokens: Math.round(outputTokens),
-    reasoningTokens: typeof reasoningTokens === "number" ? Math.round(reasoningTokens) : null,
+    turnId: t.id,
+    threadId: t.threadId,
+    ordinal: t.ordinal ?? 0,
+    model: formatModelName(t.model),
+    rawModel: t.model || null,
+    status: t.status,
+    isRunning: run,
+    waitingOnTool: run && actTools > 0,
+    activeToolCount: actTools,
+    outputTokens: Math.round(out),
+    reasoningTokens: reas !== null ? Math.round(reas) : null,
     isEstimated,
     tokenSource,
     wallMs,
@@ -868,899 +435,641 @@ function computeTurnMetrics(
     genMs,
     decodeMs,
     ttftMs,
-    liveTtftMs,
+    liveTtftMs: ttftPending ? Math.max(0, now - start) : ttftMs,
     ttftPending,
-    toolExcluded,
+    toolExcluded: toolWaitMs > 0 && !tooShort,
     genTps,
     decodeTps,
-    wallTps,
-    rollingTps,
-    displayTps,
-    sparkBars,
+    wallTps: rate(wallMs),
+    rollingTps: run ? trailingTokens(t, now) / (ROLLING_WINDOW_MS / 1000) : 0,
+    displayTps: tps,
+    peakTps: t.peakTps > 0 ? t.peakTps : tps,
+    sparkBars: null,
     tpsSeries,
-    startedAtMs: startMs,
-    firstTokenAtMs,
-    completedAtMs: isRunning ? null : endMs,
+    toolSpans: tools.map(([a, b]) => ({ startSec: sec(a), endSec: sec(b) })),
+    startedAtMs: start,
+    firstTokenAtMs: firstTok,
+    completedAtMs: run ? null : end,
   };
 }
 
-/**
- * Stateful tracker consuming decoded T3 Code WebSocket RPC messages.
- */
-export class TpsStore implements TpsStoreLike {
-  now: () => number;
-  storage: StorageLike | null;
-  autoSwitchOnSubscribe: boolean;
-  threads: Map<string, ThreadState>;
-  requestToThread: Map<string, string>;
-  activeThreadId: string | null;
-  listeners: Set<() => void>;
-  history: HistoryTurnEntry[];
-  recordedTurnIds: Set<string>;
-  historyVersion: number;
-  private _cachedLeaderboard: ModelLeaderboardEntry[] | null;
-  private _cachedLeaderboardVersion: number;
-  private _batchDepth: number;
-  private _historyDirty: boolean;
+function parseRawThreadTokenUsage(val: unknown): UsageBag | null {
+  if (!isObj(val)) return null;
+  const nums: Record<string, number> = {};
+  for (const k of NON_NEG_USAGE_KEYS) if (num(val[k]) !== null) nums[k] = val[k] as number;
+  for (const k of POS_USAGE_KEYS) if (pos(val[k]) !== null) nums[k] = val[k] as number;
+  const rc = isObj(val.cost) ? val.cost : null;
+  const amt = rc ? num(rc.amount) : null;
+  const cur = rc && typeof rc.currency === "string" ? rc.currency.trim() : "";
+  return { nums, cost: amt !== null && cur ? { amount: amt, currency: cur } : null };
+}
 
-  constructor(options: TpsStoreOptions = {}) {
+function buildTurnMetricsFromHistory(e: T.HistoryTurnEntry): T.TurnMetrics {
+  const [decodeTps, genTps] = [pos(e.decodeTps) ?? 0, pos(e.genTps) ?? 0];
+  const tps = decodeTps > 0 ? decodeTps : genTps;
+  const [wallMs, toolWaitMs, ttftMs] = [num(e.wallMs) ?? 0, num(e.toolWaitMs) ?? 0, num(e.ttftMs)];
+  const out = Math.round(num(e.outputTokens) ?? 0);
+  const completedAtMs = fin(e.completedAtMs) ?? 0;
+  const startedAtMs = Math.max(0, completedAtMs - wallMs);
+  const tpsSeries: T.TpsSeriesPoint[] = [];
+  if (wallMs >= 150 && out > 0 && tps > 0) {
+    const r = round(tps, 1);
+    if (ttftMs !== null && ttftMs >= 200 && ttftMs < wallMs) {
+      const s = round(ttftMs / 1000, 2);
+      tpsSeries.push(mkPt(0, 0), ...(s > 0.06 ? [mkPt(round(s - 0.03, 2), 0)] : []), mkPt(s, r));
+    } else tpsSeries.push(mkPt(0, r));
+    tpsSeries.push(mkPt(round(wallMs / 1000, 2), r, out));
+  }
+  return {
+    ...(EMPTY_HIST_TURN as T.TurnMetrics),
+    turnId: e.turnId,
+    threadId: e.threadId,
+    model: formatModelName(e.model),
+    rawModel: e.model || null,
+    outputTokens: out,
+    isEstimated: Boolean(e.isEstimated),
+    tokenSource: e.isEstimated ? "textDeltaEstimate" : "turnTokenUsage",
+    wallMs,
+    toolWaitMs,
+    genMs: num(e.genMs) ?? 0,
+    decodeMs: num(e.decodeMs),
+    ttftMs,
+    liveTtftMs: ttftMs,
+    toolExcluded: toolWaitMs > 0,
+    genTps,
+    decodeTps,
+    wallTps: pos(e.wallTps) ?? 0,
+    displayTps: tps,
+    peakTps: tps,
+    tpsSeries,
+    toolSpans: [],
+    startedAtMs,
+    firstTokenAtMs: ttftMs !== null ? startedAtMs + ttftMs : null,
+    completedAtMs,
+  };
+}
+
+function computeSessionMetrics(st: ThreadState, sortedTurns: TurnRecord[]): T.SessionMetrics {
+  const turns = sortedTurns.filter((t) => !t.promptDropped);
+  const s = emptySessionMetrics(turns.length);
+  const pts = st.pThreads;
+  const pt =
+    pts.get(st.activePtId ?? "") ??
+    turns.reduceRight<PThread | null>(
+      (a, t) => a ?? pts.get(t.providerThreadId ?? "") ?? null,
+      null,
+    ) ??
+    [...pts.values()].sort(
+      (a, b) => (b.upd ?? 0) - (a.upd ?? 0) || (b.ord ?? 0) - (a.ord ?? 0),
+    )[0] ??
+    null;
+  const [ptCtx, ptUpd] = [pt?.ctx ?? null, pt?.ctx ? (pt.upd ?? null) : null];
+  let [usageTurns, missing] = [0, false];
+  let [lCtx, lAt]: [UsageBag | null, number | null] = [null, null];
+  const cap = (v: unknown, lim: number | null) => Math.min(lim ?? Infinity, num(v) ?? 0);
+  for (const t of turns) {
+    const u = t.turnTokenUsage;
+    const [inp, out] = u ? [num(u.inputTokens), num(u.outputTokens)] : [null, null];
+    const ou = u && isObj(u.otherUsage) ? u.otherUsage : null;
+    const oth = ou ? (num(ou.inputTokens) ?? 0) + (num(ou.outputTokens) ?? 0) : 0;
+    if (u && (u.usageStatus === "partial" || u.usageStatus === "unavailable")) s.isPartial = true;
+    if (!u || (inp === null && out === null && !oth)) {
+      if (!isRun(t.status)) missing = true;
+    } else {
+      usageTurns += 1;
+      s.inputTokens += inp ?? 0;
+      s.outputTokens += out ?? 0;
+      s.cachedInputTokens += cap(u.cachedInputTokens, inp);
+      s.cacheCreationTokens += cap(u.cacheCreationTokens, inp);
+      s.reasoningTokens += cap(u.reasoningTokens, out);
+      s.otherTokens += oth;
+    }
+    if (pt && t.providerThreadId && t.providerThreadId !== pt.id) continue;
+    const parsed = parseRawThreadTokenUsage(t.tokenUsage);
+    const n = parsed?.nums;
+    if (!parsed || !n || (n.usedTokens ?? n.maxTokens ?? n.inputTokens ?? n.outputTokens) == null)
+      continue;
+    const upd = ts(t.tokenUsage?.updatedAt);
+    if (!lCtx || (upd !== null ? lAt === null || upd >= lAt : lAt === null))
+      [lCtx, lAt] = [parsed, upd];
+  }
+  if (usageTurns > 0 && missing) s.isPartial = true;
+  const useTurn = lCtx !== null && (!ptCtx || (lAt !== null && (ptUpd === null || lAt > ptUpd)));
+  const [p, q] = [(useTurn ? lCtx : ptCtx)?.nums, (useTurn ? ptCtx : lCtx)?.nums];
+  let ctxUpd = useTurn ? lAt : ptUpd;
+  s.contextUsedTokens = num(p?.usedTokens) ?? num(q?.usedTokens);
+  s.contextMaxTokens = pos(p?.maxTokens) ?? pos(q?.maxTokens);
+  s.contextAutoCompactTokens = pos(p?.autoCompactThreshold) ?? pos(q?.autoCompactThreshold);
+  let comp: Compaction | null = null;
+  const cands = pt
+    ? [st.compactions.get("__default__"), st.compactions.get(pt.id)]
+    : st.compactions.values();
+  for (const c of cands) if (c && (!comp || c.at >= comp.at)) comp = c;
+  if (comp && (ctxUpd === null || comp.at > ctxUpd))
+    [s.contextUsedTokens, ctxUpd] = [comp.after, comp.at];
+  const [cu, cm] = [s.contextUsedTokens, s.contextMaxTokens];
+  s.contextUsedPercent = cu !== null && cm !== null ? clamp((cu / cm) * 100, 0, 100) : null;
+  const fb =
+    ptCtx && (ptCtx.nums.inputTokens ?? ptCtx.nums.outputTokens) != null ? ptCtx.nums : lCtx?.nums;
+  if (usageTurns > 0) s.usageSource = "turns";
+  else if (fb && (fb.inputTokens ?? fb.outputTokens) != null)
+    Object.assign(s, {
+      inputTokens: fb.inputTokens ?? 0,
+      outputTokens: fb.outputTokens ?? 0,
+      cachedInputTokens: fb.cachedInputTokens ?? 0,
+      reasoningTokens: fb.reasoningOutputTokens ?? 0,
+      usageSource: "context",
+      isPartial: true,
+    });
+  s.cachedInputTokens = Math.min(s.inputTokens, s.cachedInputTokens);
+  s.cacheCreationTokens = Math.min(s.inputTokens, s.cacheCreationTokens);
+  s.reasoningTokens = Math.min(s.outputTokens, s.reasoningTokens);
+  s.totalTokens = s.inputTokens + s.outputTokens + s.otherTokens;
+  s.cacheHitRate = s.inputTokens > 0 ? s.cachedInputTokens / s.inputTokens : null;
+  s.toolUses = num(ptCtx?.nums.toolUses) ?? [...st.items.values()].filter((it) => it.isTool).length;
+  s.cost = ptCtx?.cost ?? null;
+  s.durationMs = num(ptCtx?.nums.durationMs);
+  const hasAny =
+    turns.length > 0 ||
+    s.totalTokens > 0 ||
+    s.toolUses > 0 ||
+    (cu ?? s.durationMs ?? s.cost) !== null;
+  s.updatedAtMs = ctxUpd ?? pt?.upd ?? (hasAny ? st.updatedAt : null);
+  return s;
+}
+
+const bumpFrameText = (s: ThreadState, k: string, len: number, tok: number) => {
+  const p = s.frameText.get(k);
+  s.frameText.set(k, { len: Math.max(p?.len ?? 0, len), tokens: Math.max(p?.tokens ?? 0, tok) });
+};
+
+export class TpsStore implements T.TpsStoreLike {
+  now: () => number;
+  storage: T.StorageLike | null;
+  autoSwitchOnSubscribe: boolean;
+  threads = new Map<string, ThreadState>();
+  requestToThread = new Map<string, string>();
+  activeThreadId: string | null = null;
+  listeners = new Set<() => void>();
+  history: T.HistoryTurnEntry[] = [];
+  historyVersion = 0;
+  private _lbCache: { v: number; list: T.ModelLeaderboardEntry[] } | null = null;
+  private _batchDepth = 0;
+  private _historyDirty = false;
+  constructor(options: T.TpsStoreOptions = {}) {
     this.now = typeof options.now === "function" ? options.now : () => Date.now();
     this.storage = options.storage !== undefined ? options.storage : null;
     this.autoSwitchOnSubscribe = options.autoSwitchOnSubscribe !== false;
-    this.threads = new Map();
-    this.requestToThread = new Map();
-    this.activeThreadId = null;
-    this.listeners = new Set();
-    this.history = [];
-    this.recordedTurnIds = new Set();
-    this.historyVersion = 0;
-    this._cachedLeaderboard = null;
-    this._cachedLeaderboardVersion = -1;
-    this._batchDepth = 0;
-    this._historyDirty = false;
-
-    this._loadHistory();
+    const parsed = safeCall<unknown>(() => JSON.parse(this.storage?.getItem(STORAGE_KEY) ?? ""));
+    if (Array.isArray(parsed))
+      this.history = (parsed as T.HistoryTurnEntry[]).slice(-MAX_HISTORY_TURNS);
   }
-
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+  subscribe = (fn: () => void) => (this.listeners.add(fn), () => void this.listeners.delete(fn));
+  private _emit = () => void this.listeners.forEach((fn) => safeCall(fn));
+  private _thread = (t: string | null) => this.threads.get(t || this.activeThreadId || "") ?? null;
+  private _getOrCreateThread = (id: string) =>
+    getOrSet(this.threads, id, () => createThread(id, this.now()));
+  getHistoryVersion = () => this.historyVersion;
+  getThreadVersion = (id: string | null = this.activeThreadId) => this._thread(id)?.version ?? 0;
+  hasActiveTurn = (id: string | null = this.activeThreadId) =>
+    (this._thread(id)?.runningIds.size ?? 0) > 0;
+  setActiveThreadId(id: string | null): void {
+    if (!id || id === this.activeThreadId) return;
+    this.activeThreadId = id;
+    this._emit();
   }
-
-  private _emit(): void {
-    for (const listener of this.listeners) {
-      try {
-        listener();
-      } catch {
-        // Isolate UI listener errors
-      }
-    }
-  }
-
-  private _loadHistory(): void {
-    if (!this.storage) return;
-    try {
-      const raw = this.storage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        this.history = (parsed as HistoryTurnEntry[]).slice(-MAX_HISTORY_TURNS);
-        for (const entry of this.history) {
-          if (entry && entry.turnId) this.recordedTurnIds.add(entry.turnId);
-        }
-      }
-    } catch {
-      // Ignore corrupted storage
-    }
-  }
-
-  private _saveHistory(): void {
-    if (!this.storage) return;
-    if (this._batchDepth > 0) {
-      this._historyDirty = true;
-      return;
-    }
-    this._historyDirty = false;
-    try {
-      this.storage.setItem(STORAGE_KEY, JSON.stringify(this.history.slice(-MAX_HISTORY_TURNS)));
-    } catch {
-      // Ignore quota errors
-    }
-  }
-
-  private _flushBatch(): void {
-    if (this._batchDepth === 0 && this._historyDirty) {
-      this._saveHistory();
-    }
-  }
-
   clearHistory(): void {
     this.history = [];
-    this.recordedTurnIds.clear();
     this.historyVersion += 1;
-    this._cachedLeaderboard = null;
+    this._lbCache = null;
     this._saveHistory();
     this._emit();
   }
-
-  getHistoryVersion(): number {
-    return this.historyVersion;
+  private _saveHistory(): void {
+    if (!this.storage) return;
+    if (this._batchDepth > 0) return void (this._historyDirty = true);
+    this._historyDirty = false;
+    const data = JSON.stringify(this.history.slice(-MAX_HISTORY_TURNS));
+    safeCall(() => this.storage!.setItem(STORAGE_KEY, data));
   }
-
-  getThreadVersion(threadId: string | null = this.activeThreadId): number {
-    const targetId = threadId || this.activeThreadId;
-    const state = targetId ? this.threads.get(targetId) : null;
-    return state ? state.version : 0;
+  private _applyThreadMeta(s: ThreadState, o: PlainObject, bump: boolean): void {
+    if (typeof o.title === "string") s.title = o.title;
+    if (isObj(o.modelSelection) && typeof o.modelSelection.model === "string")
+      s.model = o.modelSelection.model;
+    if (typeof o.activeProviderThreadId === "string" || o.activeProviderThreadId === null) {
+      s.activePtId = o.activeProviderThreadId;
+      if (bump) s.version += 1;
+    }
   }
-
-  hasActiveTurn(threadId: string | null = this.activeThreadId): boolean {
-    const targetId = threadId || this.activeThreadId;
-    const state = targetId ? this.threads.get(targetId) : null;
-    return Boolean(state && state.runningTurnIds.size > 0);
+  private _upsertProviderThread(s: ThreadState, raw: unknown, fromEvent: boolean): void {
+    const id = isObj(raw) ? str(raw.id) : null;
+    if (!id || !isObj(raw)) return;
+    const [now, cur, hasCtx] = [this.now(), s.pThreads.get(id), Object.hasOwn(raw, "contextUsage")];
+    const ctx = hasCtx ? parseRawThreadTokenUsage(raw.contextUsage) : (cur?.ctx ?? null);
+    const upd = ts(raw.updatedAt) ?? (fromEvent && hasCtx && ctx ? now : (cur?.upd ?? null));
+    s.pThreads.set(id, { id, ord: fin(raw.lastRunOrdinal) ?? cur?.ord ?? null, upd, ctx });
+    const ph =
+      raw.status === "not_loaded" &&
+      (raw.firstRunOrdinal ?? raw.nativeThreadRef ?? raw.providerSessionId) == null;
+    if (fromEvent && !ph) s.activePtId = id;
+    s.updatedAt = now;
+    s.version += 1;
   }
-
-  setActiveThreadId(threadId: string | null): void {
-    if (!threadId || threadId === this.activeThreadId) return;
-    this.activeThreadId = threadId;
-    this._emit();
-  }
-
-  private _getOrCreateThread(threadId: string): ThreadState {
-    let state = this.threads.get(threadId);
-    if (!state) {
-      state = {
-        threadId,
-        title: "",
-        model: null,
-        turns: new Map(),
-        sortedTurnsCache: null,
-        turnsOrderDirty: true,
-        items: new Map(),
-        itemsByTurn: new Map(),
-        runningTurnIds: new Set(),
-        messageToTurn: new Map(),
-        version: 0,
-        cachedSummary: null,
-        cachedSummaryVersion: -1,
-        cachedSummaryNowMs: -1,
-        lastUpdatedAtMs: this.now(),
-      };
-      this.threads.set(threadId, state);
-    }
-    return state;
-  }
-
-  private _upsertTurn(threadState: ThreadState, rawTurn: unknown): TurnRecord | null {
-    if (!isPlainObject(rawTurn) || typeof rawTurn.id !== "string" || !rawTurn.id) return null;
-    const nowMs = this.now();
-    let existing = threadState.turns.get(rawTurn.id);
-    if (!existing) {
-      const startedAt = typeof rawTurn.startedAt === "string" ? rawTurn.startedAt : null;
-      const completedAt = typeof rawTurn.completedAt === "string" ? rawTurn.completedAt : null;
-      existing = {
-        id: rawTurn.id,
-        threadId: threadState.threadId,
-        providerThreadId:
-          typeof rawTurn.providerThreadId === "string" ? rawTurn.providerThreadId : null,
-        ordinal: typeof rawTurn.ordinal === "number" ? rawTurn.ordinal : 0,
-        status: typeof rawTurn.status === "string" ? rawTurn.status : "running",
-        model:
-          (typeof rawTurn.model === "string" ? rawTurn.model : null) || threadState.model || null,
-        startedAt,
-        startedAtMs: parseTimestampMs(startedAt),
-        completedAt,
-        completedAtMs: parseTimestampMs(completedAt),
-        tokenUsage: null,
-        turnTokenUsage: null,
-        estimatedTokens: 0,
-        accumulatedExactOutput: 0,
-        lastSeenStepOutput: 0,
-        lastSeenUsageUpdatedAt: null,
-        samples: [],
-        samplesHead: 0,
-        sparkBins: [],
-        seriesBins: [],
-        seriesBucketMs: SERIES_BASE_BUCKET_MS,
-        seriesTrimmed: false,
-        firstTokenAtMs: null,
-        lastOutputAtMs: null,
-        firstSeenAtMs: nowMs,
-        lastUpdatedAtMs: nowMs,
-        version: 0,
-        cachedMetrics: null,
-        cachedMetricsVersion: -1,
-      };
-      threadState.turns.set(rawTurn.id, existing);
-      threadState.turnsOrderDirty = true;
-    }
-
-    if (typeof rawTurn.providerThreadId === "string") {
-      existing.providerThreadId = rawTurn.providerThreadId;
-    }
-    if (typeof rawTurn.ordinal === "number" && rawTurn.ordinal !== existing.ordinal) {
-      existing.ordinal = rawTurn.ordinal;
-      threadState.turnsOrderDirty = true;
-    }
-    if (typeof rawTurn.status === "string") {
-      existing.status = rawTurn.status;
-    }
-    if (existing.status === "running" || existing.status === "pending") {
-      threadState.runningTurnIds.add(existing.id);
+  private _recordTurnHistory(s: ThreadState, turn: TurnRecord, now: number): void {
+    if (!TERMINAL_STATUSES.has(turn.status) || turn.promptDropped) return;
+    const m = this._getTurnMetrics(s, turn, now);
+    if (m.outputTokens <= 0 || m.displayTps <= 0 || m.genMs < 150) return;
+    const entry = {
+      ...pick(
+        m,
+        "turnId threadId model outputTokens genMs decodeMs wallMs toolWaitMs ttftMs isEstimated",
+      ),
+      genTps: round(m.genTps, 2),
+      decodeTps: round(m.decodeTps, 2),
+      wallTps: round(m.wallTps, 2),
+      completedAtMs: m.completedAtMs || now,
+    } as T.HistoryTurnEntry;
+    const idx = this.history.findIndex((h) => h.turnId === turn.id);
+    if (idx >= 0) {
+      if (HISTORY_EQ_KEYS.every((k) => this.history[idx][k] === entry[k])) return;
+      this.history[idx] = entry;
     } else {
-      threadState.runningTurnIds.delete(existing.id);
+      this.history.push(entry);
+      if (this.history.length > MAX_HISTORY_TURNS) this.history.shift();
     }
-    if (typeof rawTurn.model === "string" && rawTurn.model) existing.model = rawTurn.model;
-    if (typeof rawTurn.startedAt === "string" && rawTurn.startedAt !== existing.startedAt) {
-      existing.startedAt = rawTurn.startedAt;
-      existing.startedAtMs = parseTimestampMs(rawTurn.startedAt);
+    this.historyVersion += 1;
+    this._lbCache = null;
+    this._saveHistory();
+  }
+  private _upsertTurn(s: ThreadState, raw: unknown, deferHist = false, snap = false) {
+    const id = isObj(raw) ? str(raw.id) : null;
+    if (!id || !isObj(raw)) return null;
+    const now = this.now();
+    let t = s.turns.get(id);
+    const wasRun = t ? isRun(t.status) : false;
+    if (!t) {
+      s.turns.set(id, (t = createTurn(id, s.threadId, s.model, now)));
+      s.sortedTurns = null;
     }
-    if (typeof rawTurn.completedAt === "string" && rawTurn.completedAt !== existing.completedAt) {
-      existing.completedAt = rawTurn.completedAt;
-      existing.completedAtMs = parseTimestampMs(rawTurn.completedAt);
-    }
-
-    if (isPlainObject(rawTurn.tokenUsage)) {
-      const tu = rawTurn.tokenUsage as RawTokenUsage;
-      const nextOut = tu.outputTokens;
-      const nextUpdatedAt = tu.updatedAt ?? null;
-      if (typeof nextOut === "number" && Number.isFinite(nextOut) && nextOut > 0) {
-        if (nextUpdatedAt && nextUpdatedAt !== existing.lastSeenUsageUpdatedAt) {
-          if (nextOut >= existing.lastSeenStepOutput) {
-            existing.accumulatedExactOutput += nextOut - existing.lastSeenStepOutput;
-          } else {
-            existing.accumulatedExactOutput += nextOut;
-          }
-          existing.lastSeenStepOutput = nextOut;
-          existing.lastSeenUsageUpdatedAt = nextUpdatedAt;
-        } else if (existing.accumulatedExactOutput === 0) {
-          existing.accumulatedExactOutput = nextOut;
-          existing.lastSeenStepOutput = nextOut;
-          existing.lastSeenUsageUpdatedAt = nextUpdatedAt;
+    if (typeof raw.providerThreadId === "string") t.providerThreadId = raw.providerThreadId;
+    if (typeof raw.promptDropped === "boolean") t.promptDropped = raw.promptDropped;
+    if (typeof raw.ordinal === "number" && raw.ordinal !== t.ordinal)
+      [t.ordinal, s.sortedTurns] = [raw.ordinal, null];
+    if (typeof raw.status === "string") t.status = raw.status;
+    s.runningIds[!t.promptDropped && isRun(t.status) ? "add" : "delete"](id);
+    t.model = str(raw.model) ?? t.model;
+    if (typeof raw.startedAt === "string") t.startedAt = ts(raw.startedAt);
+    if (typeof raw.completedAt === "string") t.completedAt = ts(raw.completedAt);
+    if (isObj(raw.tokenUsage)) {
+      const out = pos(raw.tokenUsage.outputTokens);
+      const updAt = typeof raw.tokenUsage.updatedAt === "string" ? raw.tokenUsage.updatedAt : null;
+      if (out !== null) {
+        const isNew = Boolean(updAt && updAt !== t.lastUsageAt);
+        if (isNew || !t.accExact) {
+          t.accExact += isNew && out >= t.lastStep ? out - t.lastStep : out;
+          [t.lastStep, t.lastUsageAt] = [out, updAt];
+        }
+        if (snap) t.sampled = Math.max(t.sampled, t.accExact);
+        else if (isRun(t.status)) {
+          const [obs, delta] = [ts(updAt) ?? now, t.accExact - t.sampled];
+          if (delta > 0) this._addTokens(s, t, delta, obs, obs, "exact");
+          else if (t.firstTok === null)
+            insertOutputTime(t, (t.firstTok = clamp(obs, t.startedAt ?? -Infinity, now)));
         }
       }
-      existing.tokenUsage = tu;
+      t.tokenUsage = raw.tokenUsage;
     }
-
-    if (isPlainObject(rawTurn.turnTokenUsage)) {
-      existing.turnTokenUsage = rawTurn.turnTokenUsage as RawTurnTokenUsage;
-    }
-
-    existing.lastUpdatedAtMs = nowMs;
-    existing.version += 1;
-    existing.cachedMetrics = null;
-    threadState.lastUpdatedAtMs = nowMs;
-    threadState.version += 1;
-
-    if (TERMINAL_TURN_STATUSES.has(existing.status) && !this.recordedTurnIds.has(existing.id)) {
-      const metrics = this._getTurnMetrics(threadState, existing, nowMs);
-      if (metrics.outputTokens > 0 && metrics.displayTps > 0 && metrics.genMs >= 150) {
-        this.recordedTurnIds.add(existing.id);
-        this.history.push({
-          turnId: metrics.turnId,
-          threadId: metrics.threadId,
-          model: metrics.model,
-          outputTokens: metrics.outputTokens,
-          genMs: metrics.genMs,
-          decodeMs: metrics.decodeMs,
-          wallMs: metrics.wallMs,
-          toolWaitMs: metrics.toolWaitMs,
-          ttftMs: metrics.ttftMs,
-          genTps: Number(metrics.genTps.toFixed(2)),
-          decodeTps: Number(metrics.decodeTps.toFixed(2)),
-          wallTps: Number(metrics.wallTps.toFixed(2)),
-          isEstimated: metrics.isEstimated,
-          completedAtMs: metrics.completedAtMs || nowMs,
-        });
-        if (this.history.length > MAX_HISTORY_TURNS) {
-          this.history = this.history.slice(-MAX_HISTORY_TURNS);
-        }
-        this.historyVersion += 1;
-        this._cachedLeaderboard = null;
-        this._saveHistory();
-      }
-    }
-
-    return existing;
+    if (isObj(raw.turnTokenUsage)) t.turnTokenUsage = raw.turnTokenUsage;
+    if (wasRun && TERMINAL_STATUSES.has(t.status) && t.ratePoints.length)
+      refreshRatePoints(t, t.completedAt ?? t.outputTimes[t.outputTimes.length - 1] ?? now, false);
+    t.updatedAt = s.updatedAt = now;
+    t.cachedMetrics = null;
+    s.version += 1;
+    if (!deferHist) this._recordTurnHistory(s, t, now);
+    return t;
   }
-
-  private _upsertItem(
-    threadState: ThreadState,
-    rawItem: unknown,
-    options: { fromSnapshot?: boolean } = {},
-  ): void {
-    if (!isPlainObject(rawItem)) return;
-    const item = isPlainObject(rawItem.item) ? rawItem.item : rawItem;
-    if (typeof item.id !== "string" || !item.id) return;
-
-    const existing = threadState.items.get(item.id);
-    const prevTurnId = existing ? existing.providerTurnId : null;
-    const fromSnapshot = Boolean(options.fromSnapshot);
-
-    const startedAt =
-      (typeof item.startedAt === "string" ? item.startedAt : null) ||
-      (existing ? existing.startedAt : null) ||
-      null;
-    const completedAt =
-      (typeof item.completedAt === "string" ? item.completedAt : null) ||
-      (existing ? existing.completedAt : null) ||
-      null;
-    const updatedAt =
-      (typeof item.updatedAt === "string" ? item.updatedAt : null) ||
-      (existing ? existing.updatedAt : null) ||
-      null;
-
-    const modelText = extractModelText(item);
-    const toolInputText = extractToolInputText(item);
-    const prevObservedTextLen = existing ? existing.observedTextLen : 0;
-    const prevObservedInputLen = existing ? existing.observedInputLen : 0;
-
-    const merged: TurnItemRecord = {
-      id: item.id,
-      type: (typeof item.type === "string" ? item.type : null) || (existing ? existing.type : null),
-      status:
-        (typeof item.status === "string" ? item.status : null) ||
-        (existing ? existing.status : null),
-      providerTurnId:
-        (typeof item.providerTurnId === "string" ? item.providerTurnId : null) || prevTurnId,
-      messageId:
-        (typeof item.messageId === "string" ? item.messageId : null) ||
-        (existing ? existing.messageId : null),
-      toolNonExecutionKind:
-        item.toolNonExecutionKind ?? (existing ? existing.toolNonExecutionKind : null) ?? null,
-      startedAt,
-      startedAtMs:
-        existing && existing.startedAt === startedAt
-          ? existing.startedAtMs
-          : parseTimestampMs(startedAt),
-      completedAt,
-      completedAtMs:
-        existing && existing.completedAt === completedAt
-          ? existing.completedAtMs
-          : parseTimestampMs(completedAt),
-      updatedAt,
-      updatedAtMs:
-        existing && existing.updatedAt === updatedAt
-          ? existing.updatedAtMs
-          : parseTimestampMs(updatedAt),
-      observedTextLen: Math.max(prevObservedTextLen, modelText.length),
-      observedInputLen: Math.max(prevObservedInputLen, toolInputText.length),
-      _isTool: false,
-    };
-    merged._isTool = isToolItem(merged);
-    threadState.items.set(item.id, merged);
-
-    const nextTurnId = merged.providerTurnId;
-    if (prevTurnId && prevTurnId !== nextTurnId) {
-      const oldBucket = threadState.itemsByTurn.get(prevTurnId);
-      if (oldBucket) oldBucket.delete(item.id);
-      const oldTurn = threadState.turns.get(prevTurnId);
-      if (oldTurn) {
-        oldTurn.version += 1;
-        oldTurn.cachedMetrics = null;
+  private _upsertItem(s: ThreadState, rawItem: unknown, snap = false): void {
+    const it = isObj(rawItem) ? (isObj(rawItem.item) ? rawItem.item : rawItem) : null;
+    const id = it ? str(it.id) : null;
+    if (!it || !id) return;
+    const existing = s.items.get(id);
+    const rec = existing ?? createItem(id);
+    const prevTid = existing?.turnId ?? null;
+    const isOut = typeof it.type === "string" && MODEL_OUT_TYPES.has(it.type);
+    const text = isOut ? (typeof it.text === "string" ? it.text : (str(it.markdown) ?? "")) : "";
+    const msgId = str(it.messageId) ?? rec.msgId;
+    const mKey = msgId ? `message:${msgId}` : "";
+    const pKey = str(it.planId) ? `plan:${it.planId}` : "";
+    const prevText = Math.max(
+      rec.textTok,
+      s.frameText.get(mKey)?.tokens ?? 0,
+      s.frameText.get(pKey)?.tokens ?? 0,
+    );
+    const [prevIn, nextText] = [rec.inTok, Math.max(prevText, estimateTokensFromText(text))];
+    const nextIn = Math.max(prevIn, estimateTokensFromText(extractToolInputText(it)));
+    rec.type = str(it.type) ?? rec.type;
+    rec.status = str(it.status) ?? (existing ? rec.status : null);
+    const nextTid = (rec.turnId = str(it.providerTurnId) ?? prevTid);
+    rec.msgId = msgId;
+    if (it.toolNonExecutionKind != null) rec.nonExec = Boolean(it.toolNonExecutionKind);
+    rec.startedAt = ts(it.startedAt) ?? rec.startedAt;
+    rec.completedAt = ts(it.completedAt) ?? rec.completedAt;
+    rec.updatedAt = ts(it.updatedAt) ?? rec.updatedAt;
+    rec.textLen = Math.max(rec.textLen, text.length);
+    [rec.textTok, rec.inTok] = [nextText, nextIn];
+    rec.isTool = typeof rec.type === "string" && !NON_TOOL_TYPES.has(rec.type) && !rec.nonExec;
+    s.items.set(id, rec);
+    const after =
+      rec.type === "compaction" && rec.status === "completed" ? num(it.afterTokenCount) : null;
+    if (after !== null) {
+      const at = rec.completedAt ?? rec.updatedAt ?? rec.startedAt ?? this.now();
+      const key =
+        str(it.providerThreadId) ?? s.turns.get(nextTid ?? "")?.providerThreadId ?? "__default__";
+      const prev = s.compactions.get(key);
+      if (!prev || at >= prev.at) s.compactions.set(key, { after: Math.round(after), at });
+    }
+    if (text.length)
+      for (const k of [mKey, pKey]) if (k) bumpFrameText(s, k, text.length, nextText);
+    if (prevTid && prevTid !== nextTid) {
+      s.itemsByTurn.get(prevTid)?.delete(id);
+      const oldT = s.turns.get(prevTid);
+      if (oldT) oldT.cachedMetrics = null;
+    }
+    if (nextTid) {
+      getOrSet(s.itemsByTurn, nextTid, () => new Map()).set(id, rec);
+      const t = s.turns.get(nextTid);
+      if (t) {
+        t.cachedMetrics = null;
+        if (!snap && TERMINAL_STATUSES.has(t.status)) this._recordTurnHistory(s, t, this.now());
       }
+      if (rec.msgId) s.msgToTurn.set(rec.msgId, nextTid);
+      s.msgToTurn.set(id, nextTid);
     }
-    if (nextTurnId) {
-      let bucket = threadState.itemsByTurn.get(nextTurnId);
-      if (!bucket) {
-        bucket = new Map();
-        threadState.itemsByTurn.set(nextTurnId, bucket);
-      }
-      bucket.set(item.id, merged);
-      const turn = threadState.turns.get(nextTurnId);
-      if (turn) {
-        turn.version += 1;
-        turn.cachedMetrics = null;
-      }
+    const turn = s.turns.get(nextTid ?? "") ?? (snap ? null : this._findRunningTurn(s));
+    const delta = nextText - prevText + (nextIn - prevIn);
+    if (turn && isRun(turn.status) && delta > 0) {
+      const t0 = rec.updatedAt ?? rec.completedAt ?? rec.startedAt;
+      const at = t0 ?? (snap ? turn.startedAt : null) ?? this.now();
+      this._addTokens(s, turn, delta, at, rec.startedAt ?? at, snap ? "snap" : "");
     }
-
-    if (merged.messageId && nextTurnId) {
-      threadState.messageToTurn.set(merged.messageId, nextTurnId);
-    }
-    if (merged.id && nextTurnId) {
-      threadState.messageToTurn.set(merged.id, nextTurnId);
-    }
-
-    const turn = fromSnapshot
-      ? nextTurnId
-        ? threadState.turns.get(nextTurnId) || null
-        : null
-      : (nextTurnId ? threadState.turns.get(nextTurnId) : null) ||
-        this._findRunningTurn(threadState);
-    if (turn && (turn.status === "running" || turn.status === "pending")) {
-      const textDelta =
-        modelText.length > prevObservedTextLen ? modelText.slice(prevObservedTextLen) : "";
-      const inputDelta =
-        toolInputText.length > prevObservedInputLen
-          ? toolInputText.slice(prevObservedInputLen)
-          : "";
-      const est = estimateTokensFromText(textDelta) + estimateTokensFromText(inputDelta);
-      if (est > 0) {
-        const atMs =
-          merged.updatedAtMs ??
-          merged.startedAtMs ??
-          (fromSnapshot ? turn.startedAtMs : null) ??
-          this.now();
-        const prevRefMs =
-          (existing && existing.updatedAtMs) ||
-          merged.startedAtMs ||
-          turn.lastOutputAtMs ||
-          turn.startedAtMs ||
-          atMs - SERIES_BASE_BUCKET_MS;
-        const spanMs = Math.max(
-          SERIES_BASE_BUCKET_MS,
-          Math.min(4000, Math.max(0, atMs - prevRefMs) || SERIES_BASE_BUCKET_MS),
-        );
-        this._recordOutputTokens(threadState, turn, est, atMs, spanMs);
-      }
-    }
-
-    threadState.version += 1;
+    s.version += 1;
   }
-
-  private _getTurnItems(threadState: ThreadState, turnId: string): Iterable<TurnItemRecord> | null {
-    const bucket = threadState.itemsByTurn.get(turnId);
-    return bucket ? bucket.values() : null;
+  private _getTurnMetrics(s: ThreadState, t: TurnRecord, now: number): T.TurnMetrics {
+    const run = isRun(t.status);
+    if (!run && t.cachedMetrics) return t.cachedMetrics;
+    const m = computeTurnMetrics(t, s.itemsByTurn.get(t.id)?.values() ?? null, now);
+    if (!run) t.cachedMetrics = m;
+    return m;
   }
-
-  private _getTurnMetrics(threadState: ThreadState, turn: TurnRecord, nowMs: number): TurnMetrics {
-    const isRunning = turn.status === "running" || turn.status === "pending";
-    if (!isRunning && turn.cachedMetrics && turn.cachedMetricsVersion === turn.version) {
-      return turn.cachedMetrics;
+  private _findRunningTurn(s: ThreadState): TurnRecord | null {
+    let best: TurnRecord | null = null;
+    for (const id of s.runningIds) {
+      const t = s.turns.get(id);
+      if (t && (!best || t.ordinal >= best.ordinal)) best = t;
     }
-    const metrics = computeTurnMetrics(turn, this._getTurnItems(threadState, turn.id), nowMs);
-    if (!isRunning) {
-      turn.cachedMetrics = metrics;
-      turn.cachedMetricsVersion = turn.version;
-    }
-    return metrics;
+    return best;
   }
-
-  private _findRunningTurn(threadState: ThreadState): TurnRecord | null {
-    if (threadState.runningTurnIds.size === 0) return null;
-    let latest: TurnRecord | null = null;
-    for (const turnId of threadState.runningTurnIds) {
-      const turn = threadState.turns.get(turnId);
-      if (!turn) continue;
-      if (!latest || (turn.ordinal ?? 0) >= (latest.ordinal ?? 0)) {
-        latest = turn;
-      }
-    }
-    return latest;
-  }
-
-  private _recordOutputTokens(
-    threadState: ThreadState,
-    turn: TurnRecord,
-    est: number,
-    atMs: number,
-    batchSpanMs = 0,
-  ): void {
+  private _addTokens(s: ThreadState, t: TurnRecord, est: number, at0: number, f0 = at0, mode = "") {
     if (est <= 0) return;
-    const firstAt = batchSpanMs > 0 ? Math.max(turn.startedAtMs ?? 0, atMs - batchSpanMs) : atMs;
-    if (turn.firstTokenAtMs === null || firstAt < turn.firstTokenAtMs) {
-      turn.firstTokenAtMs = firstAt;
+    const [now, snap] = [this.now(), mode === "snap"];
+    let at = clamp(fin(at0) ?? now, t.startedAt ?? -Infinity, now);
+    if (!snap && t.lastSample !== null) at = Math.max(t.lastSample, at);
+    const fAt = clamp(fin(f0) ?? at, t.startedAt ?? -Infinity, at);
+    t.firstTok = t.firstTok === null ? fAt : Math.min(t.firstTok, fAt);
+    if (mode !== "exact") t.est += est;
+    t.sampled += est;
+    insertOutputTime(t, at);
+    if (!snap) {
+      t.lastSample = at;
+      t.samples.push({ atMs: at, tokens: est });
+      refreshRatePoints(t, Math.max(at, t.ratePoints[t.ratePoints.length - 1]?.atMs ?? at), true);
     }
-    turn.lastOutputAtMs = Math.max(turn.lastOutputAtMs || 0, atMs);
-    turn.estimatedTokens += est;
-    turn.samples.push({ atMs, tokens: est, durationMs: batchSpanMs });
-
-    const bucketId = Math.floor(atMs / SPARK_BUCKET_MS);
-    const bins = turn.sparkBins;
-    if (bins.length > 0 && bins[bins.length - 1].bucketId === bucketId) {
-      bins[bins.length - 1].tokens += est;
-    } else {
-      bins.push({ bucketId, tokens: est });
-      if (bins.length > SPARK_MAX_BINS) {
-        bins.splice(0, bins.length - SPARK_MAX_BINS);
-      }
-    }
-
-    const sBucketMs = turn.seriesBucketMs || SERIES_BASE_BUCKET_MS;
-    const sBins = turn.seriesBins;
-    const sliceCount =
-      batchSpanMs > sBucketMs ? Math.max(1, Math.min(8, Math.round(batchSpanMs / sBucketMs))) : 1;
-    const tokensPerSlice = est / sliceCount;
-    const startCumulative = turn.estimatedTokens - est;
-
-    for (let s = 0; s < sliceCount; s++) {
-      const sliceAt =
-        batchSpanMs > 0
-          ? Math.round(atMs - batchSpanMs + ((s + 0.5) / sliceCount) * batchSpanMs)
-          : atMs;
-      const sBucketId = Math.floor(sliceAt / sBucketMs);
-      const sliceCum = startCumulative + tokensPerSlice * (s + 1);
-      if (sBins.length > 0 && sBucketId <= sBins[sBins.length - 1].bucketId) {
-        const last = sBins[sBins.length - 1];
-        last.tokens += tokensPerSlice;
-        last.atMs = Math.max(last.atMs, sliceAt);
-        last.cumulativeTokens = Math.max(last.cumulativeTokens, sliceCum);
-      } else {
-        sBins.push({
-          bucketId: sBucketId,
-          atMs: sliceAt,
-          tokens: tokensPerSlice,
-          cumulativeTokens: sliceCum,
-        });
-        if (sBins.length > SERIES_MAX_BINS + 1) {
-          sBins.splice(0, sBins.length - (SERIES_MAX_BINS + 1));
-          turn.seriesTrimmed = true;
-        }
-      }
-    }
-
-    const pruneCutoff = atMs - ROLLING_WINDOW_MS * 2;
-    while (
-      turn.samplesHead < turn.samples.length &&
-      turn.samples[turn.samplesHead].atMs < pruneCutoff
-    ) {
-      turn.samplesHead += 1;
-    }
-    if (turn.samplesHead > 64 && turn.samplesHead * 2 >= turn.samples.length) {
-      turn.samples = turn.samples.slice(turn.samplesHead);
-      turn.samplesHead = 0;
-    }
-    turn.lastUpdatedAtMs = atMs;
-    turn.version += 1;
-    turn.cachedMetrics = null;
-    threadState.lastUpdatedAtMs = atMs;
-    threadState.version += 1;
+    while (t.sHead < t.samples.length && t.samples[t.sHead].atMs < at - ROLLING_WINDOW_MS * 2)
+      t.sHead += 1;
+    if (t.sHead > 64 && t.sHead * 2 >= t.samples.length)
+      [t.samples, t.sHead] = [t.samples.slice(t.sHead), 0];
+    t.updatedAt = s.updatedAt = at;
+    t.cachedMetrics = null;
+    s.version += 1;
   }
-
-  private _applyTextDelta(threadState: ThreadState, frame: PlainObject): void {
-    const chunk = typeof frame.chunk === "string" ? frame.chunk : "";
+  private _applyTextDelta(s: ThreadState, f: PlainObject): void {
+    const chunk = str(f.chunk);
     if (!chunk) return;
-
-    const mirrorItemId = typeof frame.mirrorItemId === "string" ? frame.mirrorItemId : null;
-    const frameId = typeof frame.id === "string" ? frame.id : null;
-    const itemId = mirrorItemId || (frame.target === "turn-item" ? frameId : null);
+    const [mId, fId] = [str(f.mirrorItemId), str(f.id)];
+    const itemId = mId || (f.target === "turn-item" ? fId : null);
+    const mapped = s.msgToTurn.get(mId ?? "") ?? s.msgToTurn.get(fId ?? "");
+    const turn = s.turns.get(mapped ?? "") ?? this._findRunningTurn(s);
+    if (!turn || !isRun(turn.status)) return;
+    const consume = (prevLen: number) => {
+      const off = Math.max(0, fin(f.offset) ?? prevLen);
+      const skip = Math.max(0, prevLen - off);
+      if (skip >= chunk.length) return null;
+      const tok = estimateTokensFromText(chunk.slice(skip));
+      return [Math.max(prevLen, off + chunk.length), tok] as const;
+    };
+    let est = estimateTokensFromText(chunk);
     if (itemId) {
-      const trackedItem = threadState.items.get(itemId);
-      if (trackedItem) {
-        const nextLen =
-          typeof frame.offset === "number"
-            ? frame.offset + chunk.length
-            : trackedItem.observedTextLen + chunk.length;
-        if (nextLen > trackedItem.observedTextLen) {
-          trackedItem.observedTextLen = nextLen;
-        }
+      let it = s.items.get(itemId);
+      if (!it) {
+        s.items.set(itemId, (it = createItem(itemId, turn.id)));
+        getOrSet(s.itemsByTurn, turn.id, () => new Map()).set(itemId, it);
       }
+      const c = consume(it.textLen);
+      if (!c) return;
+      [it.textLen, it.textTok] = [c[0], it.textTok + (est = c[1])];
+    } else if (fId) {
+      const key = `${typeof f.target === "string" ? f.target : "frame"}:${fId}`;
+      const prev = s.frameText.get(key) ?? { len: 0, tokens: 0 };
+      const c = consume(prev.len);
+      if (!c) return;
+      s.frameText.set(key, { len: c[0], tokens: prev.tokens + (est = c[1]) });
     }
-
-    const est = estimateTokensFromText(chunk);
     if (est <= 0) return;
-
-    const mappedTurnId =
-      (mirrorItemId && threadState.messageToTurn.get(mirrorItemId)) ||
-      (frameId && threadState.messageToTurn.get(frameId)) ||
-      null;
-
-    const turn =
-      (mappedTurnId && threadState.turns.get(mappedTurnId)) || this._findRunningTurn(threadState);
-
-    if (!turn) return;
-
-    const atMs = parseTimestampMs(frame.occurredAt) ?? this.now();
-    this._recordOutputTokens(threadState, turn, est, atMs, 0);
+    const at = ts(f.occurredAt) ?? ts(f.updatedAt) ?? this.now();
+    this._addTokens(s, turn, est, at, at);
   }
-
-  private _ingestProjection(threadId: string | null, projection: unknown): void {
-    if (!isPlainObject(projection)) return;
-    const threadObj = isPlainObject(projection.thread) ? projection.thread : null;
-    const resolvedThreadId =
-      (threadObj && typeof threadObj.id === "string" ? threadObj.id : null) || threadId;
-    if (!resolvedThreadId) return;
-
-    const threadState = this._getOrCreateThread(resolvedThreadId);
-    if (threadObj && typeof threadObj.title === "string") {
-      threadState.title = threadObj.title;
-    }
-    const modelSelection =
-      threadObj && isPlainObject(threadObj.modelSelection) ? threadObj.modelSelection : null;
-    if (modelSelection && typeof modelSelection.model === "string") {
-      threadState.model = modelSelection.model;
-    }
-
-    if (Array.isArray(projection.providerTurns)) {
-      for (const turn of projection.providerTurns) {
-        this._upsertTurn(threadState, turn);
-      }
-    }
-    if (Array.isArray(projection.turnItems)) {
-      for (const item of projection.turnItems) {
-        this._upsertItem(threadState, item, { fromSnapshot: true });
-      }
-    }
-    if (Array.isArray(projection.visibleTurnItems)) {
-      for (const entry of projection.visibleTurnItems) {
-        this._upsertItem(threadState, entry, { fromSnapshot: true });
-      }
-    }
-
-    if (!this.activeThreadId) {
-      this.activeThreadId = resolvedThreadId;
-    }
+  private _ingestProjection(tid: string | null, proj: unknown): void {
+    if (!isObj(proj)) return;
+    const tObj = isObj(proj.thread) ? proj.thread : null;
+    const id = (tObj && str(tObj.id)) || tid;
+    if (!id) return;
+    const s = this._getOrCreateThread(id);
+    if (tObj) this._applyThreadMeta(s, tObj, false);
+    if (Array.isArray(proj.providerThreads))
+      for (const pt of proj.providerThreads) this._upsertProviderThread(s, pt, false);
+    const turns = Array.isArray(proj.providerTurns)
+      ? proj.providerTurns.map((r) => this._upsertTurn(s, r, true, true)).filter(Boolean)
+      : [];
+    for (const list of [proj.turnItems, proj.visibleTurnItems])
+      if (Array.isArray(list)) for (const it of list) this._upsertItem(s, it, true);
+    const now = this.now();
+    for (const t of turns) this._recordTurnHistory(s, t!, now);
+    if (!this.activeThreadId) this.activeThreadId = id;
   }
-
-  private _ingestEvent(threadId: string | null, event: unknown): void {
-    if (!isPlainObject(event) || typeof event.type !== "string") return;
-    const payload = event.payload;
-    const resolvedThreadId =
-      threadId ||
-      (typeof event.threadId === "string" ? event.threadId : null) ||
-      (isPlainObject(payload) && typeof payload.threadId === "string" ? payload.threadId : null);
-    if (!resolvedThreadId) return;
-
-    const threadState = this._getOrCreateThread(resolvedThreadId);
-    if (event.type === "provider-turn.updated") {
-      this._upsertTurn(threadState, payload);
-    } else if (event.type === "turn-item.updated") {
-      this._upsertItem(threadState, payload);
-    } else if (event.type === "thread.updated" && isPlainObject(payload)) {
-      if (typeof payload.title === "string") threadState.title = payload.title;
-      if (
-        isPlainObject(payload.modelSelection) &&
-        typeof payload.modelSelection.model === "string"
-      ) {
-        threadState.model = payload.modelSelection.model;
+  private _ingestSubscribeFrame(tid: string | null, f: unknown): boolean {
+    if (!isObj(f)) return false;
+    decodeCompactIds(f);
+    if (f.kind === "snapshot" && isObj(f.projection)) this._ingestProjection(tid, f.projection);
+    else if (f.kind === "event" && isObj(f.event)) {
+      const { type, payload: p, threadId: evTid } = f.event;
+      const id = tid || str(evTid) || (isObj(p) ? str(p.threadId) : null);
+      if (typeof type === "string" && id) {
+        const s = this._getOrCreateThread(id);
+        if (type === "provider-turn.updated") this._upsertTurn(s, p);
+        else if (type === "provider-thread.updated") this._upsertProviderThread(s, p, true);
+        else if (type === "turn-item.updated") this._upsertItem(s, p);
+        else if (type === "thread.updated" && isObj(p)) this._applyThreadMeta(s, p, true);
       }
-    }
+    } else if (f.kind === "text-delta" && (tid || this.activeThreadId))
+      this._applyTextDelta(this._getOrCreateThread((tid || this.activeThreadId)!), f);
+    else return false;
+    return true;
   }
-
-  private _ingestSubscribeFrame(threadId: string | null, frame: unknown): boolean {
-    if (!isPlainObject(frame)) return false;
-    decodeCompactIds(frame);
-
-    if (frame.kind === "snapshot" && isPlainObject(frame.projection)) {
-      this._ingestProjection(threadId, frame.projection);
-      return true;
-    }
-    if (frame.kind === "event" && isPlainObject(frame.event)) {
-      this._ingestEvent(threadId, frame.event);
-      return true;
-    }
-    if (frame.kind === "text-delta") {
-      const resolvedThreadId = threadId || this.activeThreadId;
-      if (resolvedThreadId) {
-        const threadState = this._getOrCreateThread(resolvedThreadId);
-        this._applyTextDelta(threadState, frame);
-        return true;
-      }
-    }
-    return false;
+  private _msgs(raw: string, parsed?: T.RpcMessage[] | null): T.RpcMessage[] {
+    if (parsed !== undefined) return parsed ?? [];
+    if (typeof raw !== "string" || raw.length < 2) return [];
+    const text = raw.charCodeAt(0) <= 32 ? raw.trim() : raw;
+    if (text.charCodeAt(0) !== 123 && text.charCodeAt(0) !== 91) return [];
+    const p = safeCall<unknown>(() => JSON.parse(text));
+    return p === undefined ? [] : Array.isArray(p) ? (p as T.RpcMessage[]) : [p as T.RpcMessage];
   }
-
-  handleOutboundMessage(raw: string, parsedMessages?: RpcMessage[] | null): void {
-    const messages = parsedMessages !== undefined ? parsedMessages : this._parseRpcMessages(raw);
-    if (!messages || messages.length === 0) return;
-    for (let i = 0; i < messages.length; i++) {
-      const msg = messages[i];
-      if (!isPlainObject(msg)) continue;
-      if (msg._tag === "Request" && msg.id !== undefined) {
-        const tag = msg.tag;
-        const threadId =
-          isPlainObject(msg.payload) && typeof msg.payload.threadId === "string"
-            ? msg.payload.threadId
-            : null;
+  handleOutboundMessage(raw: string, parsed?: T.RpcMessage[] | null): void {
+    for (const m of this._msgs(raw, parsed)) {
+      if (!isObj(m)) continue;
+      if (m._tag === "Request" && m.id !== undefined) {
+        const [tag, tid] = [str(m.tag), isObj(m.payload) ? str(m.payload.threadId) : null];
+        if (!tid || !tag || !SUB_TAGS.has(tag)) continue;
+        this.requestToThread.set(String(m.id), tid);
         if (
-          threadId &&
-          (tag === "orchestration.subscribeThread" ||
-            tag === "orchestration.getThreadProjection" ||
-            tag === "peerLinks.subscribeThread")
+          tag !== "orchestration.getThreadProjection" &&
+          (this.autoSwitchOnSubscribe || !this.activeThreadId)
         ) {
-          this.requestToThread.set(String(msg.id), threadId);
-          if (
-            (tag === "orchestration.subscribeThread" || tag === "peerLinks.subscribeThread") &&
-            (this.autoSwitchOnSubscribe || !this.activeThreadId)
-          ) {
-            this.activeThreadId = threadId;
-            this._emit();
-          }
+          this.activeThreadId = tid;
+          this._emit();
         }
-      } else if (msg._tag === "Interrupt" && msg.requestId !== undefined) {
-        this.requestToThread.delete(String(msg.requestId));
-      }
+      } else if (m._tag === "Interrupt" && m.requestId !== undefined)
+        this.requestToThread.delete(String(m.requestId));
     }
   }
-
-  handleInboundMessage(raw: string, parsedMessages?: RpcMessage[] | null): void {
-    const messages = parsedMessages !== undefined ? parsedMessages : this._parseRpcMessages(raw);
-    if (!messages || messages.length === 0) return;
+  handleInboundMessage(raw: string, parsed?: T.RpcMessage[] | null): void {
+    const msgs = this._msgs(raw, parsed);
+    if (!msgs.length) return;
     let changed = false;
-
     this._batchDepth += 1;
     try {
-      for (let i = 0; i < messages.length; i++) {
-        const msg = messages[i];
-        if (!isPlainObject(msg)) continue;
-        const reqId = msg.requestId !== undefined ? String(msg.requestId) : null;
-        const threadId = reqId ? this.requestToThread.get(reqId) || null : null;
-
-        if (msg._tag === "Chunk" && Array.isArray(msg.values)) {
-          const vals = msg.values;
-          for (let j = 0; j < vals.length; j++) {
-            if (this._ingestSubscribeFrame(threadId, vals[j])) {
-              changed = true;
-            }
-          }
-        } else if (msg._tag === "Exit" && isPlainObject(msg.exit) && msg.exit._tag === "Success") {
-          const val = msg.exit.value;
-          if (isPlainObject(val)) {
-            decodeCompactIds(val);
-            if (isPlainObject(val.projection)) {
-              this._ingestProjection(threadId, val.projection);
-              changed = true;
-            } else if (Array.isArray(val.providerTurns)) {
-              this._ingestProjection(threadId, val);
-              changed = true;
-            }
+      for (const m of msgs) {
+        if (!isObj(m)) continue;
+        const reqId = m.requestId !== undefined ? String(m.requestId) : null;
+        const tid = reqId ? this.requestToThread.get(reqId) || null : null;
+        if (m._tag === "Chunk" && Array.isArray(m.values)) {
+          for (const v of m.values) if (this._ingestSubscribeFrame(tid, v)) changed = true;
+        } else if (m._tag === "Exit" && isObj(m.exit) && m.exit._tag === "Success") {
+          const val = isObj(m.exit.value) ? decodeCompactIds(m.exit.value) : null;
+          const proj = isObj(val?.projection)
+            ? val.projection
+            : Array.isArray(val?.providerTurns)
+              ? val
+              : null;
+          if (proj) {
+            this._ingestProjection(tid, proj);
+            changed = true;
           }
           if (reqId) this.requestToThread.delete(reqId);
         }
       }
     } finally {
       this._batchDepth -= 1;
-      this._flushBatch();
+      if (this._batchDepth === 0 && this._historyDirty) this._saveHistory();
     }
-
     if (changed) this._emit();
   }
-
-  private _parseRpcMessages(raw: string): RpcMessage[] {
-    if (typeof raw !== "string" || raw.length < 2) return [];
-    const first = raw.charCodeAt(0);
-    if (first !== 123 && first !== 91) {
-      const trimmed = raw.trim();
-      if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return [];
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        return Array.isArray(parsed) ? (parsed as RpcMessage[]) : [parsed as RpcMessage];
-      } catch {
-        return [];
-      }
+  private _findHistory(tid: string | null, exactOnly: boolean): T.HistoryTurnEntry | null {
+    let fallback: T.HistoryTurnEntry | null = null;
+    for (let i = this.history.length - 1; i >= 0; i--) {
+      const e = this.history[i];
+      if (!e || historyEntryTps(e) <= 0 || e.outputTokens <= 0) continue;
+      if (tid && e.threadId === tid) return e;
+      if (!fallback) fallback = e;
     }
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed) ? (parsed as RpcMessage[]) : [parsed as RpcMessage];
-    } catch {
-      return [];
-    }
+    return exactOnly ? null : fallback;
   }
-
-  getThreadSummary(threadId: string | null = this.activeThreadId): ThreadSummary {
-    const targetId = threadId || this.activeThreadId;
-    const threadState = targetId ? this.threads.get(targetId) : null;
-
-    if (!threadState) {
+  getLatestHistoryTurn = (tid: string | null = this.activeThreadId): T.TurnMetrics | null => {
+    const e = this._findHistory(tid || this.activeThreadId, false);
+    return e ? buildTurnMetricsFromHistory(e) : null;
+  };
+  getThreadSummary(threadId: string | null = this.activeThreadId): T.ThreadSummary {
+    const tid = threadId || this.activeThreadId;
+    const s = tid ? this.threads.get(tid) : null;
+    if (!s) {
+      const h = this._findHistory(tid, true);
+      const t = h ? buildTurnMetricsFromHistory(h) : null;
       return {
-        threadId: targetId || null,
+        threadId: tid || null,
         title: "",
-        model: null,
-        currentTurn: null,
-        turns: [],
+        model: t?.model ?? null,
+        currentTurn: t,
+        turns: t ? [t] : [],
+        session: emptySessionMetrics(t ? 1 : 0),
       };
     }
-
-    const hasRunning = threadState.runningTurnIds.size > 0;
-    const nowMs = this.now();
-    if (
-      threadState.cachedSummary &&
-      threadState.cachedSummaryVersion === threadState.version &&
-      (!hasRunning || threadState.cachedSummaryNowMs === nowMs)
-    ) {
-      return threadState.cachedSummary;
+    const now = this.now();
+    if (s.cachedSummary?.v === s.version && (!s.runningIds.size || s.cachedSummary.now === now))
+      return s.cachedSummary.val;
+    const sorted = (s.sortedTurns ??= [...s.turns.values()].sort(
+      (a, b) => a.ordinal - b.ordinal || a.firstSeen - b.firstSeen,
+    ));
+    const computed: T.TurnMetrics[] = [];
+    let [runT, spdT, tokT]: Array<T.TurnMetrics | null> = [null, null, null];
+    for (const t of sorted) {
+      if (t.promptDropped) continue;
+      const m = this._getTurnMetrics(s, t, now);
+      computed.push(m);
+      if (m.isRunning) runT = m;
+      if (m.displayTps > 0) spdT = m;
+      if (m.outputTokens > 0) tokT = m;
     }
-
-    let sortedTurns = threadState.sortedTurnsCache;
-    if (threadState.turnsOrderDirty || !sortedTurns) {
-      sortedTurns = [...threadState.turns.values()].sort(
-        (a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0) || a.firstSeenAtMs - b.firstSeenAtMs,
-      );
-      threadState.sortedTurnsCache = sortedTurns;
-      threadState.turnsOrderDirty = false;
-    }
-
-    const len = sortedTurns.length;
-    const computedTurns: TurnMetrics[] = [];
-    let runningTurn: TurnMetrics | null = null;
-    let latestWithTokens: TurnMetrics | null = null;
-    for (let i = 0; i < len; i++) {
-      const m = this._getTurnMetrics(threadState, sortedTurns[i], nowMs);
-      computedTurns.push(m);
-      if (m.isRunning) runningTurn = m;
-      if (m.outputTokens > 0) latestWithTokens = m;
-    }
-    computedTurns.reverse();
-
-    const latestCompleted = latestWithTokens || computedTurns[0] || null;
-
-    const summary: ThreadSummary = {
-      threadId: threadState.threadId,
-      title: threadState.title,
-      model: formatModelName(
-        runningTurn?.rawModel || latestCompleted?.rawModel || threadState.model,
-      ),
-      currentTurn: runningTurn || latestCompleted,
-      turns: computedTurns,
+    computed.reverse();
+    let latest = spdT || tokT || computed[0] || null;
+    const h = !runT && (!latest || latest.displayTps <= 0) && this._findHistory(s.threadId, true);
+    if (h) latest = buildTurnMetricsFromHistory(h);
+    const val: T.ThreadSummary = {
+      threadId: s.threadId,
+      title: s.title,
+      model: formatModelName(runT?.rawModel || latest?.rawModel || s.model),
+      currentTurn: runT || latest,
+      turns: computed,
+      session: computeSessionMetrics(s, sorted),
     };
-    threadState.cachedSummary = summary;
-    threadState.cachedSummaryVersion = threadState.version;
-    threadState.cachedSummaryNowMs = nowMs;
-    return summary;
+    s.cachedSummary = { v: s.version, now, val };
+    return val;
   }
-
-  getModelLeaderboard(): ModelLeaderboardEntry[] {
-    if (this._cachedLeaderboard && this._cachedLeaderboardVersion === this.historyVersion) {
-      return this._cachedLeaderboard;
+  getModelLeaderboard(): T.ModelLeaderboardEntry[] {
+    if (this._lbCache?.v === this.historyVersion) return this._lbCache.list;
+    const byModel = new Map<string, T.ModelLeaderboardEntry>();
+    for (const e of this.history) {
+      const tps = historyEntryTps(e);
+      if (!e?.model || tps <= 0) continue;
+      const ms = (fin(e.decodeMs) ?? 0) >= 150 ? e.decodeMs! : e.genMs;
+      const a = getOrSet(byModel, e.model, () => ({ model: e.model, ...EMPTY_LB }));
+      a.turns += 1;
+      a.totalTokens += e.outputTokens || 0;
+      a.totalGenMs += ms || 0;
+      const ttft = fin(e.ttftMs);
+      if (ttft !== null) [a.totalTtftMs, a.ttftCount] = [a.totalTtftMs + ttft, a.ttftCount + 1];
+      a.peakTps = Math.max(a.peakTps, tps);
+      a.lastSeenAtMs = Math.max(a.lastSeenAtMs, e.completedAtMs || 0);
     }
-    const byModel = new Map<
-      string,
-      {
-        model: string;
-        turns: number;
-        totalTokens: number;
-        totalGenMs: number;
-        totalTtftMs: number;
-        ttftCount: number;
-        peakTps: number;
-        lastSeenAtMs: number;
-      }
-    >();
-    for (let i = 0; i < this.history.length; i++) {
-      const entry = this.history[i];
-      const entryTps =
-        typeof entry?.decodeTps === "number" &&
-        Number.isFinite(entry.decodeTps) &&
-        entry.decodeTps > 0
-          ? entry.decodeTps
-          : entry?.genTps;
-      const entryMs =
-        typeof entry?.decodeMs === "number" &&
-        Number.isFinite(entry.decodeMs) &&
-        entry.decodeMs >= 150
-          ? entry.decodeMs
-          : entry?.genMs;
-      if (!entry || !entry.model || !Number.isFinite(entryTps) || entryTps <= 0) continue;
-      let agg = byModel.get(entry.model);
-      if (!agg) {
-        agg = {
-          model: entry.model,
-          turns: 0,
-          totalTokens: 0,
-          totalGenMs: 0,
-          totalTtftMs: 0,
-          ttftCount: 0,
-          peakTps: 0,
-          lastSeenAtMs: 0,
-        };
-        byModel.set(entry.model, agg);
-      }
-      agg.turns += 1;
-      agg.totalTokens += entry.outputTokens || 0;
-      agg.totalGenMs += entryMs || 0;
-      if (typeof entry.ttftMs === "number" && Number.isFinite(entry.ttftMs)) {
-        agg.totalTtftMs += entry.ttftMs;
-        agg.ttftCount += 1;
-      }
-      if (entryTps > agg.peakTps) agg.peakTps = entryTps;
-      if ((entry.completedAtMs || 0) > agg.lastSeenAtMs) {
-        agg.lastSeenAtMs = entry.completedAtMs || 0;
-      }
+    const list = [...byModel.values()];
+    for (const a of list) {
+      a.avgTps = a.totalGenMs > 0 ? a.totalTokens / (a.totalGenMs / 1000) : 0;
+      a.avgTtftMs = a.ttftCount > 0 ? a.totalTtftMs / a.ttftCount : null;
     }
-
-    const result: ModelLeaderboardEntry[] = [...byModel.values()]
-      .map((agg) => ({
-        ...agg,
-        avgTps: agg.totalGenMs > 0 ? agg.totalTokens / (agg.totalGenMs / 1000) : 0,
-        avgTtftMs: agg.ttftCount > 0 ? agg.totalTtftMs / agg.ttftCount : null,
-      }))
-      .sort((a, b) => b.avgTps - a.avgTps);
-    this._cachedLeaderboard = result;
-    this._cachedLeaderboardVersion = this.historyVersion;
-    return result;
+    list.sort((a, b) => b.avgTps - a.avgTps);
+    return (this._lbCache = { v: this.historyVersion, list }).list;
   }
 }
 
-export const tpsEngineApi: TpsEngineApi = {
+export const tpsEngineApi: T.TpsEngineApi = {
   TpsStore,
   decodeCompactIds,
   estimateTokensFromText,
@@ -1771,7 +1080,4 @@ export const tpsEngineApi: TpsEngineApi = {
   formatTokens,
   formatTps,
 };
-
-if (typeof globalThis !== "undefined") {
-  globalThis.T3TpsEngine = tpsEngineApi;
-}
+if (typeof globalThis !== "undefined") globalThis.T3TpsEngine = tpsEngineApi;

@@ -1,283 +1,232 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent } from "react";
-import type { TpsSeriesPoint, TranslatorFn } from "../core/types.ts";
-import type { MessageKey } from "./i18n.ts";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import type { ToolSpan, TpsSeriesPoint } from "../core/types.ts";
 
-interface ChartCoord {
-  x: number;
-  y: number;
-  point: TpsSeriesPoint;
-}
-
-interface ChartGeometry {
-  coords: ChartCoord[];
-  linePath: string;
-  areaPath: string;
-  peakY: number;
-  minSec: number;
-  maxSec: number;
-  peakTps: number;
-  baselineY: number;
-}
+const [WIN, H, PT, PB, PL, PR, MIN_BREAK] = [60, 88, 16, 16, 30, 6, 0.15];
+const [PLOT_H, BASE_Y, BAR_Y] = [H - PT - PB, H - PB, H - PB - 1.5];
+const GRADS = { live: 0.22, done: 0.14 } as const;
+type Coord = { x: number; y: number; point: TpsSeriesPoint };
 
 export interface TpsCurveChartProps {
   series: TpsSeriesPoint[];
-  avgTps: number;
+  toolSpans?: ToolSpan[];
+  peakTps: number;
   isRunning: boolean;
-  t: TranslatorFn<MessageKey>;
+  waitingOnTool?: boolean;
+  elapsedSec?: number;
   formatTps: (tps: number) => string;
-  formatTokens: (count: number) => string;
   onHoverPoint?: (point: TpsSeriesPoint | null) => void;
 }
 
-/**
- * Builds a silky smooth Catmull-Rom cubic Bezier curve clamped to
- * [p1.x, p2.x] horizontally and [minY, maxY] vertically so it always reads
- * as a fluid curve without ever overshooting or hooking backwards.
- */
-function buildSmoothCurvePath(
-  coords: ChartCoord[],
-  minY: number,
-  maxY: number,
-  tension = 0.22,
-): string {
-  const n = coords.length;
-  if (n === 0) return "";
-  if (n === 1) return `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
-  if (n === 2) {
-    const p0 = coords[0];
-    const p1 = coords[1];
-    const dx = (p1.x - p0.x) * 0.45;
-    return `M ${p0.x.toFixed(2)} ${p0.y.toFixed(2)} C ${(p0.x + dx).toFixed(2)} ${p0.y.toFixed(2)}, ${(p1.x - dx).toFixed(2)} ${p1.y.toFixed(2)}, ${p1.x.toFixed(2)} ${p1.y.toFixed(2)}`;
-  }
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const lerp = (a: number, b: number, r: number) => a + (b - a) * r;
+const niceCeil = (v: number) => {
+  if (!Number.isFinite(v) || v <= 0) return 10;
+  const b = 10 ** Math.floor(Math.log10(v));
+  return ([1, 2, 4, 5, 6, 8, 10].find((s) => s * b >= v) ?? 10) * b;
+};
+const fmtAxisTps = (v: number) =>
+  !Number.isFinite(v) || v <= 0 ? "0" : v >= 10 ? String(Math.round(v)) : v.toFixed(1);
+const fmtTime = (sec: number, axis = false) => {
+  if (!Number.isFinite(sec) || (axis ? sec <= 0 : sec < 0)) return "0s";
+  if (sec < 60) return axis ? `${Math.round(sec)}s` : `${sec.toFixed(1)}s`;
+  const [m, s] = [Math.floor(sec / 60), axis ? Math.round(sec % 60) : Math.floor(sec % 60)];
+  return axis && !s ? `${m}m` : `${m}m ${s}s`;
+};
+const hasTool = (a: number, b: number, spans: ToolSpan[]) =>
+  spans.some(
+    (s) => s.endSec - s.startSec >= MIN_BREAK && s.endSec > a + 0.01 && s.startSec < b - 0.01,
+  );
+const toPath = (cs: Coord[]) =>
+  cs.map((c, i) => `${i ? "L" : "M"} ${c.x.toFixed(2)} ${c.y.toFixed(2)}`).join(" ");
+const nearest = (cs: Coord[], x: number) =>
+  cs.reduce<Coord | null>((b, c) => (!b || Math.abs(c.x - x) < Math.abs(b.x - x) ? c : b), null);
 
-  const clampY = (y: number): number => Math.max(minY, Math.min(maxY, y));
-  let d = `M ${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
-
-  for (let i = 0; i < n - 1; i++) {
-    const p0 = coords[Math.max(0, i - 1)];
-    const p1 = coords[i];
-    const p2 = coords[i + 1];
-    const p3 = coords[Math.min(n - 1, i + 2)];
-
-    const minX = Math.min(p1.x, p2.x);
-    const maxX = Math.max(p1.x, p2.x);
-    const cp1x = Math.max(minX, Math.min(maxX, p1.x + (p2.x - p0.x) * tension));
-    const cp1y = clampY(p1.y + (p2.y - p0.y) * tension);
-    const cp2x = Math.max(minX, Math.min(maxX, p2.x - (p3.x - p1.x) * tension));
-    const cp2y = clampY(p2.y - (p3.y - p1.y) * tension);
-
-    d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
-  }
-
-  return d;
-}
-
-function formatSec(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return "0s";
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${m}m ${s}s`;
-}
-
-export function TpsCurveChart({
-  series,
-  avgTps,
-  isRunning,
-  t,
-  formatTps,
-  formatTokens,
-  onHoverPoint,
-}: TpsCurveChartProps) {
+export function TpsCurveChart(props: TpsCurveChartProps) {
+  const { series, toolSpans = [], peakTps: obsPeak, isRunning, formatTps, onHoverPoint } = props;
+  const { waitingOnTool = false, elapsedSec = 0 } = props;
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [plotCanvasWidth, setPlotCanvasWidth] = useState(196);
-
+  const [hoverX, setHoverX] = useState<number | null>(null);
+  const [width, setWidth] = useState(220);
   useEffect(() => {
     const el = wrapRef.current;
     if (!el || typeof ResizeObserver !== "function") return;
-    const update = () => {
+    const upd = () => {
       const w = Math.round(el.getBoundingClientRect().width);
-      if (w > 40) setPlotCanvasWidth(w);
+      if (w > 40) setWidth(w);
     };
-    update();
-    const ro = new ResizeObserver(update);
+    upd();
+    const ro = new ResizeObserver(upd);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-
-  const width = plotCanvasWidth;
-  const height = 84;
-  const padTop = 14;
-  const padBottom = 6;
-  const padX = 2;
-  const plotW = Math.max(20, width - padX * 2);
-  const plotH = height - padTop - padBottom;
-
-  const chart = useMemo<ChartGeometry | null>(() => {
-    if (!Array.isArray(series) || series.length === 0) return null;
-
-    let peakTps = avgTps || 0;
-    for (let i = 0; i < series.length; i++) {
-      if (series[i].tps > peakTps) peakTps = series[i].tps;
+  const [plotW, xEnd] = [Math.max(40, width - PL - PR), width - PR];
+  const chart = useMemo(() => {
+    if (!Array.isArray(series) || !series.length) return null;
+    const [sEnd, tEnd] = [series.at(-1)!.elapsedSec || 0, toolSpans.at(-1)?.endSec || 0];
+    const max = Math.max(WIN, sEnd, tEnd, isRunning ? elapsedSec : 0);
+    const min = max - WIN;
+    const idx = series.findIndex((p) => p.elapsedSec >= min);
+    const vis = idx >= 0 ? series.slice(idx).filter((p) => p.elapsedSec <= max + 0.001) : [];
+    const [prev, first] = [idx > 0 ? series[idx - 1] : null, vis[0]];
+    const canInterp =
+      prev?.phase === "gen" && first?.phase === "gen" && first.elapsedSec > min + 0.001;
+    if (canInterp && !hasTool(prev.elapsedSec, first.elapsedSec, toolSpans)) {
+      const span = first.elapsedSec - prev.elapsedSec;
+      const r = span > 0 ? clamp((min - prev.elapsedSec) / span, 0, 1) : 0;
+      const [tps, tok] = [
+        lerp(prev.tps, first.tps, r),
+        lerp(prev.cumulativeTokens, first.cumulativeTokens, r),
+      ];
+      vis.unshift({
+        elapsedSec: +min.toFixed(2),
+        tps: +tps.toFixed(1),
+        cumulativeTokens: Math.round(tok),
+        phase: "gen",
+      });
     }
-
-    const minSec = Math.max(0, series[0].elapsedSec || 0);
-    const maxSec = Math.max(minSec + 0.5, series[series.length - 1].elapsedSec || minSec + 0.5);
-    const spanSec = Math.max(0.5, maxSec - minSec);
-    const yMax = Math.max(10, peakTps * 1.12);
-    const baselineY = padTop + plotH;
-    const peakY = padTop + (1 - Math.max(0, Math.min(1, peakTps / yMax))) * plotH;
-
-    const coords: ChartCoord[] = series.map((pt, idx) => {
-      const ratioX =
-        series.length === 1
-          ? 0.5
-          : spanSec > 0
-            ? Math.max(0, Math.min(1, (pt.elapsedSec - minSec) / spanSec))
-            : idx / (series.length - 1);
-      const ratioY = Math.max(0, Math.min(1, pt.tps / yMax));
+    const toX = (sec: number) => PL + ((clamp(sec, min, max) - min) / WIN) * plotW;
+    const bands = toolSpans.flatMap(({ startSec, endSec }) => {
+      const [s, e] = [Math.max(min, startSec), Math.min(max, endSec)];
+      if (e <= s) return [];
+      const [x1, x2] = [toX(s), toX(e)];
+      const [w, pad] = [Math.max(2, x2 - x1), x2 - x1 < 4 ? 3 : 2];
+      return [{ x1, x2, w, pad, k: `${startSec}-${endSec}` }];
+    });
+    if (!vis.length && !bands.length) return null;
+    let peak = Math.max(0, obsPeak || 0);
+    for (const p of vis) if (p.phase === "gen" && p.tps > peak) peak = p.tps;
+    const yMax = Math.max(10, niceCeil(peak * 1.12));
+    const toY = (tps: number) => PT + (1 - clamp(tps / yMax, 0, 1)) * PLOT_H;
+    const [gen, raw]: [Coord[], Coord[][]] = [[], []];
+    let cur: Coord[] = [];
+    for (const point of vis) {
+      const isTool = point.phase === "tool";
+      const broken =
+        cur.length > 0 && hasTool(cur.at(-1)!.point.elapsedSec, point.elapsedSec, toolSpans);
+      if (isTool || broken) {
+        if (cur.length) raw.push(cur);
+        cur = [];
+        if (isTool) continue;
+      }
+      const c = { x: toX(point.elapsedSec), y: toY(point.tps), point };
+      gen.push(c);
+      cur.push(c);
+    }
+    if (cur.length) raw.push(cur);
+    const byStr = BASE_Y.toFixed(2);
+    const segs = raw.map((cs) => {
+      const line = toPath(cs);
+      const lastX = cs.at(-1)!.x.toFixed(2);
       return {
-        x: padX + ratioX * plotW,
-        y: padTop + (1 - ratioY) * plotH,
-        point: pt,
+        cs,
+        line,
+        area: cs.length > 1 ? `${line} L ${lastX} ${byStr} L ${cs[0].x.toFixed(2)} ${byStr} Z` : "",
       };
     });
-
-    const linePath = buildSmoothCurvePath(coords, padTop, baselineY, 0.22);
-    const first = coords[0];
-    const last = coords[coords.length - 1];
-    const areaPath = `${linePath} L ${last.x.toFixed(2)} ${baselineY.toFixed(2)} L ${first.x.toFixed(2)} ${baselineY.toFixed(2)} Z`;
-
-    return {
-      coords,
-      linePath,
-      areaPath,
-      peakY,
-      minSec,
-      maxSec,
-      peakTps,
-      baselineY,
-    };
-  }, [series, avgTps, plotW, plotH]);
-
-  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (!chart || !wrapRef.current) return;
-    const rect = wrapRef.current.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const relX = ((e.clientX - rect.left) / rect.width) * width;
-    let bestIdx = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < chart.coords.length; i++) {
-      const dist = Math.abs(chart.coords[i].x - relX);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = i;
-      }
-    }
-    setHoverIdx(bestIdx);
-    onHoverPoint?.(chart.coords[bestIdx].point);
+    const ticks = [0, yMax / 2, yMax].map((v) => ({ v, y: toY(v) }));
+    const [lb, lg] = [bands.at(-1), gen.at(-1)];
+    const bd = lb ? { x: lb.x2, y: BASE_Y, isTool: true } : null;
+    const endDot =
+      isRunning && waitingOnTool && bd ? bd : lg ? { x: lg.x, y: lg.y, isTool: false } : bd;
+    return { gen, segs, bands, ticks, min, max, peak, peakY: toY(peak), endDot };
+  }, [series, toolSpans, obsPeak, isRunning, waitingOnTool, elapsedSec, plotW]);
+  if (!chart) return null;
+  const cx = hoverX !== null ? clamp(hoverX, PL, xEnd) : null;
+  const onBand = cx !== null && chart.bands.some((b) => cx >= b.x1 - b.pad && cx <= b.x2 + b.pad);
+  const ht = cx === null || onBand ? null : nearest(chart.gen, cx);
+  const onMove = (e: PointerEvent<HTMLDivElement>) => {
+    const r = wrapRef.current?.getBoundingClientRect();
+    if (!r || r.width <= 0) return;
+    const rx = ((e.clientX - r.left) / r.width) * width;
+    setHoverX(rx);
+    if (onHoverPoint) onHoverPoint(nearest(chart.gen, clamp(rx, PL, xEnd))?.point ?? null);
   };
-
-  const handlePointerLeave = () => {
-    setHoverIdx(null);
+  const onLeave = () => {
+    setHoverX(null);
     onHoverPoint?.(null);
   };
-
-  if (!chart) {
-    return null;
-  }
-
-  const active = hoverIdx !== null && chart.coords[hoverIdx] ? chart.coords[hoverIdx] : null;
-  const activePctX = active ? (active.x / width) * 100 : 0;
-  const tooltipSide = activePctX > 52 ? "left" : "right";
-  const gradId = isRunning ? "t3p-grad-live" : "t3p-grad-done";
-
-  const peakLabelObscured = Boolean(active && tooltipSide === "left");
-
+  const { peakY, endDot: ed } = chart;
+  const side = ht && (ht.x / width) * 100 > 52 ? "left" : "right";
+  const grad = isRunning ? "t3p-grad-live" : "t3p-grad-done";
+  const grads = Object.entries(GRADS).map(([id, op]) => (
+    <linearGradient key={id} id={`t3p-grad-${id}`} x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stopColor={`var(--t3p-${id}-accent)`} stopOpacity={op} />
+      <stop offset="100%" stopColor={`var(--t3p-${id}-accent)`} stopOpacity="0" />
+    </linearGradient>
+  ));
+  const bandEls = chart.bands.map(({ x1, w, k }) => (
+    <g key={k}>
+      <rect x={x1} y={PT} width={w} height={PLOT_H} rx={2} className="t3p-chart-tool-band" />
+      <rect x={x1} y={BAR_Y} width={w} height={1.5} rx={0.75} className="t3p-chart-tool-bar" />
+    </g>
+  ));
+  const yLblCls = "t3p-chart-y-label t3p-mono";
+  const tickEls = chart.ticks.map(({ v, y }) => (
+    <g key={v}>
+      <line x1={PL} y1={y} x2={xEnd} y2={y} className="t3p-chart-grid" />
+      <text x={PL - 5} y={y + 3} textAnchor="end" className={yLblCls}>
+        {fmtAxisTps(v)}
+      </text>
+    </g>
+  ));
+  const segEls = chart.segs.map(({ cs, area, line }, i) => (
+    <g key={i}>
+      {area && <path d={area} fill={`url(#${grad})`} className="t3p-chart-area" />}
+      {cs.length > 1 ? (
+        <path d={line} className="t3p-chart-line" />
+      ) : (
+        <circle cx={cs[0].x} cy={cs[0].y} r={1.9} className="t3p-chart-single-dot" />
+      )}
+    </g>
+  ));
+  const peakLine = chart.peak > 0 && (
+    <line x1={PL} y1={peakY} x2={xEnd} y2={peakY} className="t3p-chart-peak-line" />
+  );
+  const cross = ht && (
+    <line x1={ht.x} y1={PT - 2} x2={ht.x} y2={BASE_Y} className="t3p-chart-crosshair" />
+  );
+  const endCls = ed ? `t3p-chart-end-dot${ed.isTool ? " is-tool" : ""}` : "";
+  const endEl = ed && <circle cx={ed.x} cy={ed.y} r={isRunning ? 2.6 : 2.1} className={endCls} />;
+  const peakCls = `t3p-chart-peak-label t3p-mono${ht && side === "left" ? " is-faded" : ""}`;
+  const peakStyle = { left: `${PL + 2}px`, top: `${(peakY / H) * 100}%` };
+  const dotStyle = ht
+    ? { left: `${(ht.x / width) * 100}%`, top: `${(ht.y / H) * 100}%` }
+    : undefined;
+  const wrapCls = `t3p-chart-canvas${isRunning ? " is-live" : ""}`;
+  const peakEl = chart.peak > 0 && (
+    <span className={peakCls} style={peakStyle} aria-hidden="true">
+      {formatTps(chart.peak)}
+    </span>
+  );
   return (
     <div className="t3p-chart-block">
-      <div
-        ref={wrapRef}
-        className={`t3p-chart-canvas${isRunning ? " is-live" : ""}`}
-        onPointerMove={handlePointerMove}
-        onPointerLeave={handlePointerLeave}
-      >
-        <svg viewBox={`0 0 ${width} ${height}`} className="t3p-chart-svg" aria-hidden="true">
-          <defs>
-            <linearGradient id="t3p-grad-live" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--t3p-live-accent)" stopOpacity="0.26" />
-              <stop offset="100%" stopColor="var(--t3p-live-accent)" stopOpacity="0" />
-            </linearGradient>
-            <linearGradient id="t3p-grad-done" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--t3p-done-accent)" stopOpacity="0.16" />
-              <stop offset="100%" stopColor="var(--t3p-done-accent)" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-
-          <line
-            x1={padX}
-            y1={chart.peakY}
-            x2={width - padX}
-            y2={chart.peakY}
-            className="t3p-chart-peak-line"
-          />
-
-          <path d={chart.areaPath} fill={`url(#${gradId})`} className="t3p-chart-area" />
-          <path d={chart.linePath} className="t3p-chart-line" />
-
-          {active && (
-            <line
-              x1={active.x}
-              y1={padTop - 2}
-              x2={active.x}
-              y2={chart.baselineY}
-              className="t3p-chart-crosshair"
-            />
-          )}
+      <div ref={wrapRef} className={wrapCls} onPointerMove={onMove} onPointerLeave={onLeave}>
+        <svg viewBox={`0 0 ${width} ${H}`} className="t3p-chart-svg" aria-hidden="true">
+          <defs>{grads}</defs>
+          {bandEls}
+          {tickEls}
+          {peakLine}
+          {segEls}
+          {endEl}
+          {cross}
         </svg>
-
-        {chart.peakTps > 0 && (
-          <span
-            className={`t3p-chart-peak-label t3p-mono${peakLabelObscured ? " is-faded" : ""}`}
-            style={{ top: `${(chart.peakY / height) * 100}%` }}
-            aria-hidden="true"
-          >
-            {formatTps(chart.peakTps)}
-          </span>
-        )}
-
-        {active && (
-          <span
-            className={`t3p-chart-dot${active.point.phase === "tool" ? " is-tool" : ""}`}
-            style={{
-              left: `${(active.x / width) * 100}%`,
-              top: `${(active.y / height) * 100}%`,
-            }}
-          />
-        )}
-
-        {active && (
-          <div className={`t3p-chart-tooltip is-dock-${tooltipSide}`} role="status">
-            <span className="t3p-chart-tooltip-tps t3p-mono">
-              {active.point.phase === "tool" && active.point.tps <= 0.1
-                ? t("toolWait")
-                : `${formatTps(active.point.tps)} tok/s`}
-            </span>
-            <span className="t3p-chart-tooltip-meta t3p-mono">
-              {formatSec(active.point.elapsedSec)}
-              {active.point.cumulativeTokens > 0
-                ? ` · ${formatTokens(active.point.cumulativeTokens)} tok`
-                : ""}
-            </span>
-          </div>
+        {peakEl}
+        {ht && (
+          <>
+            <span className="t3p-chart-dot" style={dotStyle} />
+            <div className={`t3p-chart-tooltip is-dock-${side}`} role="status">
+              <span className="t3p-chart-tooltip-tps t3p-mono">{`${formatTps(ht.point.tps)} tok/s`}</span>
+              <span className="t3p-chart-tooltip-meta t3p-mono">
+                {fmtTime(ht.point.elapsedSec)}
+              </span>
+            </div>
+          </>
         )}
       </div>
-
       <div className="t3p-chart-axis t3p-mono">
-        <span>{chart.minSec < 0.05 ? "0s" : formatSec(chart.minSec)}</span>
-        <span>{formatSec(chart.maxSec)}</span>
+        <span>{fmtTime(chart.min, true)}</span>
+        <span>{fmtTime(chart.min + WIN / 2, true)}</span>
+        <span>{fmtTime(chart.max, true)}</span>
       </div>
     </div>
   );

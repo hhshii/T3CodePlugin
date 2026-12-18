@@ -1,988 +1,398 @@
-/**
- * T3HUD — Core Plugin Host (TypeScript).
- *
- * Provides shared infrastructure for all T3 Code Custom Frontend plugins:
- * - Single transparent WebSocket RPC tap (outbound + inbound JSON frames)
- * - Active thread navigation tracking (SPA history + subscribeThread RPC)
- * - T3-synced i18n locale tracking (`<html lang>` MutationObserver + translator helper)
- * - Plugin registration, lifecycle (setup / dispose), and enable/disable persistence
- */
+import type * as T from "./types.ts";
 
-import type {
-  HudMode,
-  HudRegistrationDef,
-  LocaleChangeListener,
-  LocalePreference,
-  MessageDictionary,
-  PluginContext,
-  PluginDefinition,
-  PluginHost,
-  PluginInfo,
-  PluginRecord,
-  RpcListener,
-  RpcMessage,
-  StorageLike,
-  TranslatorFn,
-} from "./types.ts";
-
-const ENABLED_STORAGE_KEY = "t3code-plugin:enabled:v1";
-const LOCALE_STORAGE_KEY = "t3code-plugin:locale:v1";
-const HUD_MODE_STORAGE_KEY = "t3code-plugin:hud:mode:v1";
+const ENABLED_KEY = "t3code-plugin:enabled:v1";
+const LOCALE_KEY = "t3code-plugin:locale:v1";
+const HUD_MODE_KEY = "t3code-plugin:hud:mode:v1";
 const VALID_HUD_MODES = new Set<string>(["model-inline", "thread-details"]);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
+const IN_HINTS_CSV =
+  '"text-delta","provider-turn.updated","provider-thread.updated","turn-item.updated","snapshot","providerTurns","turnItems","visibleTurnItems","thread.updated"';
+const IN_HINTS = IN_HINTS_CSV.split(",");
+const OUT_HINTS = ["subscribeThread", "getThreadProjection", '"Interrupt"'];
 type PlainObject = Record<string, unknown>;
-
-interface MinimalWindow {
+type Ev = (t: string, fn: () => void, o?: { once?: boolean }) => void;
+type MinimalWindow = {
   location?: { protocol?: string; pathname?: string };
   navigator?: { language?: string };
-  history?: {
-    pushState?: (...args: unknown[]) => unknown;
-    replaceState?: (...args: unknown[]) => unknown;
-  };
+  history?: Partial<Record<"pushState" | "replaceState", (...a: unknown[]) => unknown>>;
   MutationObserver?: typeof MutationObserver;
-  addEventListener?: (type: string, listener: () => void) => void;
+  addEventListener?: Ev;
   __t3CodePluginNavTapped?: boolean;
-}
-
-interface MinimalDocument {
+};
+type MinimalDocument = {
   readyState?: string;
-  documentElement?: {
-    lang?: string;
-    __t3CodePluginLangObserved?: boolean;
-  };
-  addEventListener?: (type: string, listener: () => void, options?: { once?: boolean }) => void;
-  removeEventListener?: (type: string, listener: () => void) => void;
-}
-
-export interface CreatePluginHostOptions {
-  storage?: StorageLike | null;
+  documentElement?: { lang?: string; __t3CodePluginLangObserved?: boolean };
+  addEventListener?: Ev;
+  removeEventListener?: Ev;
+};
+export type CreatePluginHostOptions = {
+  storage?: T.StorageLike | null;
   windowObj?: MinimalWindow | null;
   documentObj?: MinimalDocument | null;
-}
-
-function isPlainObject(value: unknown): value is PlainObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * Decodes T3 Code's compact ID table (`ids` array) once per parsed frame so
- * multiple plugin consumers never re-walk or re-decode the same payload.
- */
-export function decodeCompactIdsOnce<T>(frame: T): T {
-  if (!isPlainObject(frame) || frame.__t3IdsDecoded || !Array.isArray(frame.ids)) {
-    return frame;
+};
+const isPlainObject = (v: unknown): v is PlainObject =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const hasHint = (raw: string, hints: string[]) =>
+  typeof raw === "string" && raw.length >= 16 && hints.some((h) => raw.indexOf(h) !== -1);
+const isMonitorRelevantInbound = (raw: string) => hasHint(raw, IN_HINTS);
+const isMonitorRelevantOutbound = (raw: string) => hasHint(raw, OUT_HINTS);
+const safeCall = <R>(fn: () => R): R | undefined => {
+  try {
+    return fn();
+  } catch {
+    return undefined;
   }
-  const table = frame.ids;
-  const tableLen = table.length;
-
-  const hydrateObject = (obj: PlainObject): void => {
-    for (const key in obj) {
-      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
-      const val = obj[key];
-      if (typeof val === "number") {
-        if ((key === "id" || key.endsWith("Id")) && val >= 0 && val < tableLen) {
-          obj[key] = table[val];
-        }
-      } else if (Array.isArray(val) && key.endsWith("Ids")) {
-        for (let i = 0; i < val.length; i++) {
-          const idx = val[i];
-          if (typeof idx === "number" && idx >= 0 && idx < tableLen) {
-            val[i] = table[idx];
-          }
-        }
-      } else if ((key === "item" || key === "payload") && isPlainObject(val)) {
-        hydrateObject(val);
-      }
+};
+const emitSet = <A extends unknown[]>(set: Set<(...args: A) => void>, ...args: A) => {
+  for (const fn of set) safeCall(() => fn(...args));
+};
+const addListener = <F>(set: Set<F>, fn: F, disposers?: Array<() => void>) => {
+  set.add(fn);
+  const unsub = () => void set.delete(fn);
+  disposers?.push(unsub);
+  return unsub;
+};
+export function decodeCompactIdsOnce<F>(frame: F): F {
+  if (!isPlainObject(frame) || frame.__t3IdsDecoded || !Array.isArray(frame.ids)) return frame;
+  const tbl = frame.ids;
+  const id = (v: unknown) => (typeof v === "number" && v >= 0 && v < tbl.length ? tbl[v] : v);
+  const walk = (o: PlainObject) => {
+    for (const [k, v] of Object.entries(o)) {
+      if (typeof v === "number" && (k === "id" || k.endsWith("Id"))) o[k] = id(v);
+      else if (Array.isArray(v) && k.endsWith("Ids")) v.forEach((x, i) => void (v[i] = id(x)));
+      else if ((k === "item" || k === "payload") && isPlainObject(v)) walk(v);
     }
   };
-
-  const target = isPlainObject(frame.projection) ? frame.projection : frame;
-  for (const key in target) {
-    if (!Object.prototype.hasOwnProperty.call(target, key)) continue;
-    const val = target[key];
-    if (Array.isArray(val)) {
-      for (let i = 0; i < val.length; i++) {
-        if (isPlainObject(val[i])) hydrateObject(val[i]);
-      }
-    } else if (isPlainObject(val)) {
-      hydrateObject(val);
-    }
-  }
+  for (const v of Object.values(isPlainObject(frame.projection) ? frame.projection : frame))
+    for (const el of Array.isArray(v) ? v : [v]) if (isPlainObject(el)) walk(el);
   (frame as PlainObject).__t3IdsDecoded = true;
   return frame;
 }
-
-export function parseJsonMessages(raw: string): RpcMessage[] {
-  if (typeof raw !== "string") return [];
-  if (raw.length < 2) return [];
-  let first = raw.charCodeAt(0);
-  if (first <= 32) {
-    const trimmed = raw.trim();
-    if (!trimmed) return [];
-    first = trimmed.charCodeAt(0);
-    if (first !== 123 && first !== 91) return [];
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      return Array.isArray(parsed) ? (parsed as RpcMessage[]) : [parsed as RpcMessage];
-    } catch {
-      return [];
-    }
-  }
-  if (first !== 123 && first !== 91) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as RpcMessage[]) : [parsed as RpcMessage];
-  } catch {
-    return [];
-  }
+export function parseJsonMessages(raw: string): T.RpcMessage[] {
+  if (typeof raw !== "string" || raw.length < 2) return [];
+  const s = raw.charCodeAt(0) <= 32 ? raw.trim() : raw;
+  if (s.charCodeAt(0) !== 123 && s.charCodeAt(0) !== 91) return [];
+  const p = safeCall<unknown>(() => JSON.parse(s));
+  return p === undefined ? [] : Array.isArray(p) ? (p as T.RpcMessage[]) : [p as T.RpcMessage];
 }
-
-/**
- * Fast O(n) substring pre-check before JSON.parse on inbound frames so
- * high-volume unrelated frames (terminal output, git diffs, pings) are skipped
- * in nanoseconds without allocating or parsing JSON.
- */
-function isMonitorRelevantInbound(raw: string): boolean {
-  if (typeof raw !== "string" || raw.length < 16) return false;
-  return (
-    raw.indexOf('"text-delta"') !== -1 ||
-    raw.indexOf('"provider-turn.updated"') !== -1 ||
-    raw.indexOf('"turn-item.updated"') !== -1 ||
-    raw.indexOf('"snapshot"') !== -1 ||
-    raw.indexOf('"providerTurns"') !== -1 ||
-    raw.indexOf('"turnItems"') !== -1 ||
-    raw.indexOf('"visibleTurnItems"') !== -1 ||
-    raw.indexOf('"thread.updated"') !== -1
-  );
-}
-
-function isMonitorRelevantOutbound(raw: string): boolean {
-  if (typeof raw !== "string" || raw.length < 16) return false;
-  return (
-    raw.indexOf("subscribeThread") !== -1 ||
-    raw.indexOf("getThreadProjection") !== -1 ||
-    raw.indexOf('"Interrupt"') !== -1
-  );
-}
-
-function hydrateInboundMessages(messages: RpcMessage[]): RpcMessage[] {
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
-    if (!isPlainObject(msg)) continue;
-    if (msg._tag === "Chunk" && Array.isArray(msg.values)) {
-      const vals = msg.values;
-      for (let j = 0; j < vals.length; j++) {
-        if (isPlainObject(vals[j]) && Array.isArray(vals[j].ids)) {
-          decodeCompactIdsOnce(vals[j]);
-        }
-      }
-    } else if (msg._tag === "Exit" && isPlainObject(msg.exit) && msg.exit._tag === "Success") {
-      const val = msg.exit.value;
-      if (isPlainObject(val) && Array.isArray(val.ids)) {
-        decodeCompactIdsOnce(val);
-      }
-    }
+function hydrateInboundMessages(messages: T.RpcMessage[]): T.RpcMessage[] {
+  for (const m of messages) {
+    if (!isPlainObject(m)) continue;
+    const list =
+      m._tag === "Chunk" && Array.isArray(m.values)
+        ? m.values
+        : m._tag === "Exit" && isPlainObject(m.exit) && m.exit._tag === "Success"
+          ? [m.exit.value]
+          : [];
+    for (const v of list) decodeCompactIdsOnce(v);
   }
   return messages;
 }
-
-export function normalizeLocaleTag(raw: unknown): string {
-  if (typeof raw !== "string") return "en";
-  const cleaned = raw.trim().replaceAll("_", "-");
-  return cleaned || "en";
-}
-
-/**
- * Resolves a BCP-47 locale tag (e.g. "zh-Hans-CN", "zh-TW", "ja-JP", "en-US")
- * to the best matching key in `dictionaries`.
- */
-export function resolveDictionaryLocale(
-  rawLocale: string,
-  dictionaries: Record<string, unknown>,
-): string {
-  if (!dictionaries || typeof dictionaries !== "object") return "en";
-  const keys = Object.keys(dictionaries);
-  if (keys.length === 0) return "en";
-
-  const lowerMap = new Map<string, string>(keys.map((k) => [k.toLowerCase(), k]));
-  const normalized = normalizeLocaleTag(rawLocale);
-  const lower = normalized.toLowerCase();
-
-  const exact = lowerMap.get(lower);
-  if (exact) return exact;
-
-  const parts = lower.split("-");
-  const lang = parts[0];
-
-  if (lang === "zh") {
-    const isTraditional =
-      parts.includes("hant") ||
-      parts.includes("tw") ||
-      parts.includes("hk") ||
-      parts.includes("mo");
-    if (isTraditional && lowerMap.has("zh-tw")) return lowerMap.get("zh-tw")!;
-    if (lowerMap.has("zh-cn")) return lowerMap.get("zh-cn")!;
-    if (lowerMap.has("zh")) return lowerMap.get("zh")!;
+export const normalizeLocaleTag = (raw: unknown): string =>
+  (typeof raw === "string" ? raw.trim().replaceAll("_", "-") : "") || "en";
+export function resolveDictionaryLocale(rawLocale: string, dicts: Record<string, unknown>): string {
+  const keys = dicts && typeof dicts === "object" ? Object.keys(dicts) : [];
+  if (!keys.length) return "en";
+  const map = new Map(keys.map((k) => [k.toLowerCase(), k]));
+  const parts = normalizeLocaleTag(rawLocale).toLowerCase().split("-");
+  const list = [parts.join("-")];
+  if (parts[0] === "zh") {
+    const trad = ["hant", "tw", "hk", "mo"].some((t) => parts.includes(t));
+    list.push(...(trad ? ["zh-tw"] : []), "zh-cn", "zh");
   }
-
-  for (let len = parts.length - 1; len >= 1; len--) {
-    const candidate = parts.slice(0, len).join("-");
-    const matched = lowerMap.get(candidate);
-    if (matched) return matched;
-  }
-
-  return lowerMap.get("en") ?? keys[0];
+  for (let n = parts.length - 1; n >= 1; n--) list.push(parts.slice(0, n).join("-"));
+  return [...list, "en"].map((c) => map.get(c)).find(Boolean) ?? keys[0];
 }
-
-function interpolate(
-  template: unknown,
-  params?: Record<string, string | number | undefined>,
-): string {
-  if (typeof template !== "string") return String(template ?? "");
-  if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (_match, key: string) =>
-    Object.prototype.hasOwnProperty.call(params, key) && params[key] !== undefined
-      ? String(params[key])
-      : `{${key}}`,
-  );
-}
-
-export function createPluginHost(options: CreatePluginHostOptions = {}): PluginHost {
-  const storage: StorageLike | null =
-    options.storage !== undefined
-      ? options.storage
-      : typeof localStorage !== "undefined"
-        ? localStorage
-        : null;
-  const win: MinimalWindow | null =
-    options.windowObj !== undefined
-      ? options.windowObj
-      : typeof window !== "undefined"
-        ? (window as unknown as MinimalWindow)
-        : null;
-  const doc: MinimalDocument | null =
-    options.documentObj !== undefined
-      ? options.documentObj
-      : typeof document !== "undefined"
-        ? (document as unknown as MinimalDocument)
-        : null;
-
-  const outboundListeners = new Set<RpcListener>();
-  const inboundListeners = new Set<RpcListener>();
-  const threadChangeListeners = new Set<(threadId: string) => void>();
-  const localeChangeListeners = new Set<LocaleChangeListener>();
-  const hudModeChangeListeners = new Set<(mode: HudMode) => void>();
-  const registryListeners = new Set<() => void>();
-  const hudListeners = new Set<(reason: string) => void>();
-  const hudTabs = new Map<string, HudRegistrationDef>();
-  const pillSegments = new Map<string, HudRegistrationDef>();
-  const dockedWidgets = new Map<string, HudRegistrationDef>();
-  const plugins = new Map<string, PluginRecord>();
+export function createPluginHost({
+  storage = typeof localStorage !== "undefined" ? localStorage : null,
+  windowObj: win = (typeof window !== "undefined" ? window : null) as MinimalWindow | null,
+  documentObj: doc = (typeof document !== "undefined" ? document : null) as MinimalDocument | null,
+}: CreatePluginHostOptions = {}): T.PluginHost {
+  const outL = new Set<T.RpcListener>();
+  const inL = new Set<T.RpcListener>();
+  const threadL = new Set<(threadId: string) => void>();
+  const localeL = new Set<T.LocaleChangeListener>();
+  const modeL = new Set<(mode: T.HudMode) => void>();
+  const registryL = new Set<() => void>();
+  const hudL = new Set<(reason: string) => void>();
+  const plugins = new Map<string, T.PluginRecord>();
   const knownThreads = new Set<string>();
-
   let activeThreadId: string | null = null;
-  let enabledOverrides: Record<string, boolean> = {};
-  let localePreference: LocalePreference = "auto";
-  let detectedLocale = "en";
-  let currentLocale = "en";
-  let hudMode: HudMode = "thread-details";
-
-  function loadPreferences(): void {
-    if (!storage) return;
-    try {
-      const raw = storage.getItem(ENABLED_STORAGE_KEY);
-      if (raw) {
-        const parsed: unknown = JSON.parse(raw);
-        if (isPlainObject(parsed)) {
-          enabledOverrides = parsed as Record<string, boolean>;
-        }
-      }
-    } catch {
-      // Ignore corrupted storage
-    }
-    try {
-      const savedLocale = storage.getItem(LOCALE_STORAGE_KEY);
-      if (typeof savedLocale === "string" && savedLocale.trim()) {
-        localePreference = savedLocale.trim();
-      }
-    } catch {
-      // Ignore storage error
-    }
-    try {
-      const savedMode = storage.getItem(HUD_MODE_STORAGE_KEY);
-      if (typeof savedMode === "string") {
-        const trimmed = savedMode.trim();
-        if (VALID_HUD_MODES.has(trimmed)) {
-          hudMode = trimmed as HudMode;
-        } else if (trimmed === "floating" || trimmed === "sidebar") {
-          hudMode = "thread-details";
-        }
-      }
-    } catch {
-      // Ignore storage error
-    }
-  }
-
-  function saveHudMode(): void {
-    if (!storage) return;
-    try {
-      storage.setItem(HUD_MODE_STORAGE_KEY, hudMode);
-    } catch {
-      // Ignore quota errors
-    }
-  }
-
-  function setHudMode(nextMode: string): HudMode {
-    const normalized = typeof nextMode === "string" ? nextMode.trim() : "";
-    if (!VALID_HUD_MODES.has(normalized) || normalized === hudMode) return hudMode;
-    hudMode = normalized as HudMode;
-    saveHudMode();
-    for (const listener of hudModeChangeListeners) {
-      try {
-        listener(hudMode);
-      } catch {
-        // Isolate listener errors
-      }
-    }
-    notifyHud("mode");
-    return hudMode;
-  }
-
-  function saveEnabledOverrides(): void {
-    if (!storage) return;
-    try {
-      storage.setItem(ENABLED_STORAGE_KEY, JSON.stringify(enabledOverrides));
-    } catch {
-      // Ignore quota errors
-    }
-  }
-
-  function saveLocalePreference(): void {
-    if (!storage) return;
-    try {
-      storage.setItem(LOCALE_STORAGE_KEY, localePreference);
-    } catch {
-      // Ignore quota errors
-    }
-  }
-
-  function readHostLocaleFromDom(): string {
-    const htmlLang =
-      doc?.documentElement && typeof doc.documentElement.lang === "string"
-        ? doc.documentElement.lang.trim()
-        : "";
-    if (htmlLang) return normalizeLocaleTag(htmlLang);
-    const navLang =
-      win?.navigator && typeof win.navigator.language === "string"
-        ? win.navigator.language.trim()
-        : "";
-    return navLang ? normalizeLocaleTag(navLang) : "en";
-  }
-
-  function computeEffectiveLocale(): string {
-    return localePreference && localePreference !== "auto"
-      ? normalizeLocaleTag(localePreference)
-      : detectedLocale;
-  }
-
-  function notifyLocaleChange(): void {
-    const next = computeEffectiveLocale();
-    if (next === currentLocale) return;
+  const readStore = (k: string) => safeCall(() => storage?.getItem(k)) ?? null;
+  const writeStore = (k: string, v: string) => void safeCall(() => storage?.setItem(k, v));
+  const rawEn = safeCall<unknown>(() => JSON.parse(readStore(ENABLED_KEY) ?? ""));
+  const enabledOverrides: Record<string, boolean> = Object.assign(
+    Object.create(null),
+    isPlainObject(rawEn) ? rawEn : null,
+  );
+  let localePreference: T.LocalePreference = readStore(LOCALE_KEY)?.trim() || "auto";
+  const savedMode = readStore(HUD_MODE_KEY)?.trim() ?? "";
+  let hudMode = (VALID_HUD_MODES.has(savedMode) ? savedMode : "thread-details") as T.HudMode;
+  const notifyHud = (reason = "render") => emitSet(hudL, reason);
+  const readHostLocale = () =>
+    normalizeLocaleTag(doc?.documentElement?.lang?.trim() || win?.navigator?.language?.trim());
+  const effectiveLocale = () =>
+    localePreference !== "auto" ? normalizeLocaleTag(localePreference) : detectedLocale;
+  let detectedLocale = readHostLocale();
+  let currentLocale = effectiveLocale();
+  const refreshLocale = (force = false) => {
+    const next = effectiveLocale();
+    if (next === currentLocale && !force) return;
     currentLocale = next;
-    for (const listener of localeChangeListeners) {
-      try {
-        listener(currentLocale, {
-          preference: localePreference,
-          detected: detectedLocale,
-        });
-      } catch {
-        // Isolate plugin listener errors
-      }
-    }
-  }
-
-  function syncLocaleFromHost(): void {
-    const nextDetected = readHostLocaleFromDom();
-    const changedDetected = nextDetected !== detectedLocale;
-    detectedLocale = nextDetected;
-    const prevEffective = currentLocale;
-    notifyLocaleChange();
-    if (changedDetected && prevEffective === currentLocale && localePreference === "auto") {
-      for (const listener of localeChangeListeners) {
-        try {
-          listener(currentLocale, { preference: localePreference, detected: detectedLocale });
-        } catch {
-          // Isolate errors
-        }
-      }
-    }
-  }
-
-  function setLocalePreference(pref: string): void {
-    const next = typeof pref === "string" && pref.trim() ? pref.trim() : "auto";
-    if (next === localePreference) return;
-    localePreference = next;
-    saveLocalePreference();
-    const prev = currentLocale;
-    notifyLocaleChange();
-    if (prev === currentLocale) {
-      for (const listener of localeChangeListeners) {
-        try {
-          listener(currentLocale, { preference: localePreference, detected: detectedLocale });
-        } catch {
-          // Isolate errors
-        }
-      }
-    }
-  }
-
-  function installLocaleObserver(): MutationObserver | null {
-    syncLocaleFromHost();
-    if (!doc?.documentElement) return null;
-    const Observer =
-      win?.MutationObserver ?? (typeof MutationObserver !== "undefined" ? MutationObserver : null);
-    if (typeof Observer !== "function") return null;
-    if (doc.documentElement.__t3CodePluginLangObserved) return null;
-    doc.documentElement.__t3CodePluginLangObserved = true;
-
-    const observer = new Observer(() => {
-      syncLocaleFromHost();
-    });
-    observer.observe(doc.documentElement as unknown as Node, {
-      attributes: true,
-      attributeFilter: ["lang", "dir"],
-    });
-    return observer;
-  }
-
-  function createTranslator<K extends string>(dictionaries: MessageDictionary<K>): TranslatorFn<K> {
-    return function t(key, params) {
-      const langKey = resolveDictionaryLocale(currentLocale, dictionaries);
-      const dict = dictionaries[langKey] ?? dictionaries.en ?? {};
-      const fallbackDict = dictionaries.en ?? {};
-      const raw = Object.prototype.hasOwnProperty.call(dict, key)
-        ? dict[key]
-        : Object.prototype.hasOwnProperty.call(fallbackDict, key)
-          ? fallbackDict[key]
-          : key;
-      return interpolate(raw, params);
+    emitSet(localeL, currentLocale, { preference: localePreference, detected: detectedLocale });
+  };
+  const makeRegistry = (label: string, reason: string) => {
+    const map = new Map<string, T.HudRegistrationDef>();
+    const byOrder = (a: T.HudRegistrationDef, b: T.HudRegistrationDef) =>
+      (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id);
+    return {
+      register(def: T.HudRegistrationDef): () => void {
+        if (!def || typeof def.id !== "string" || !def.id.trim())
+          throw new Error(`${label} definition must include a non-empty string \`id\`.`);
+        const entry: T.HudRegistrationDef = { order: 100, ...def, id: def.id.trim() };
+        map.set(entry.id, entry);
+        notifyHud(reason);
+        return () =>
+          void (map.get(entry.id) === entry && (map.delete(entry.id), notifyHud(reason)));
+      },
+      list: () => [...map.values()].sort(byOrder),
     };
-  }
-
-  loadPreferences();
-  detectedLocale = readHostLocaleFromDom();
-  currentLocale = computeEffectiveLocale();
-
-  function notifyRegistry(): void {
-    for (const listener of registryListeners) {
-      try {
-        listener();
-      } catch {
-        // Isolate listener errors
-      }
-    }
-  }
-
-  function notifyHud(reason = "render"): void {
-    for (const listener of hudListeners) {
-      try {
-        listener(reason);
-      } catch {
-        // Isolate HUD listener errors
-      }
-    }
-  }
-
-  function registerHudTab(def: HudRegistrationDef): () => void {
-    if (!def || typeof def.id !== "string" || !def.id.trim()) {
-      throw new Error("HUD tab definition must include a non-empty string `id`.");
-    }
-    const entry: HudRegistrationDef = {
-      order: 100,
-      ...def,
-      id: def.id.trim(),
-    };
-    hudTabs.set(entry.id, entry);
-    notifyHud("tabs");
-    return () => {
-      if (hudTabs.get(entry.id) === entry) {
-        hudTabs.delete(entry.id);
-        notifyHud("tabs");
-      }
-    };
-  }
-
-  function listHudTabs(): HudRegistrationDef[] {
-    return [...hudTabs.values()].sort(
-      (a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id),
-    );
-  }
-
-  function registerPillSegment(def: HudRegistrationDef): () => void {
-    if (!def || typeof def.id !== "string" || !def.id.trim()) {
-      throw new Error("Pill segment definition must include a non-empty string `id`.");
-    }
-    const entry: HudRegistrationDef = {
-      order: 100,
-      ...def,
-      id: def.id.trim(),
-    };
-    pillSegments.set(entry.id, entry);
-    notifyHud("segments");
-    return () => {
-      if (pillSegments.get(entry.id) === entry) {
-        pillSegments.delete(entry.id);
-        notifyHud("segments");
-      }
-    };
-  }
-
-  function listPillSegments(): HudRegistrationDef[] {
-    return [...pillSegments.values()].sort(
-      (a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id),
-    );
-  }
-
-  function registerDockedWidget(def: HudRegistrationDef): () => void {
-    if (!def || typeof def.id !== "string" || !def.id.trim()) {
-      throw new Error("Docked widget definition must include a non-empty string `id`.");
-    }
-    const entry: HudRegistrationDef = {
-      order: 100,
-      ...def,
-      id: def.id.trim(),
-    };
-    dockedWidgets.set(entry.id, entry);
-    notifyHud("docked");
-    return () => {
-      if (dockedWidgets.get(entry.id) === entry) {
-        dockedWidgets.delete(entry.id);
-        notifyHud("docked");
-      }
-    };
-  }
-
-  function listDockedWidgets(): HudRegistrationDef[] {
-    return [...dockedWidgets.values()].sort(
-      (a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id),
-    );
-  }
-
-  function requestHudRender(): void {
-    notifyHud("render");
-  }
-
-  function subscribeHud(fn: (reason: string) => void): () => void {
-    hudListeners.add(fn);
-    return () => hudListeners.delete(fn);
-  }
-
-  function setActiveThreadId(threadId: string): void {
-    if (!threadId || typeof threadId !== "string") return;
-    knownThreads.add(threadId);
-    if (threadId === activeThreadId) return;
-    activeThreadId = threadId;
-    for (const listener of threadChangeListeners) {
-      try {
-        listener(activeThreadId);
-      } catch {
-        // Isolate listener errors
-      }
-    }
-  }
-
-  function extractThreadIdFromLocation(): string | null {
-    if (!win?.location) return null;
-    if (win.location.protocol === "file:") return null;
+  };
+  const hudTabs = makeRegistry("HUD tab", "tabs");
+  const pillSegments = makeRegistry("Pill segment", "segments");
+  const dockedWidgets = makeRegistry("Docked widget", "docked");
+  const extractThreadId = () =>
+    !win?.location || win.location.protocol === "file:"
+      ? null
+      : (safeCall(() =>
+          (win.location?.pathname || "").split("/").map(decodeURIComponent).reverse(),
+        )?.find((s) => s && (knownThreads.has(s) || UUID_RE.test(s))) ?? null);
+  const unmountPlugin = (rec: T.PluginRecord) => {
+    if (!rec.active || !rec.dispose) return;
     try {
-      const segments = (win.location.pathname || "")
-        .split("/")
-        .map((s) => decodeURIComponent(s))
-        .filter(Boolean);
-      for (let i = segments.length - 1; i >= 0; i--) {
-        const seg = segments[i];
-        if (knownThreads.has(seg) || UUID_RE.test(seg)) {
-          return seg;
-        }
-      }
-    } catch {
-      // Ignore URL decode errors
+      rec.dispose();
+    } catch (err) {
+      console.error(`[T3HUD] Failed to dispose plugin "${rec.def.id}":`, err);
     }
-    return null;
-  }
-
-  function syncActiveThreadFromLocation(): void {
-    const threadId = extractThreadIdFromLocation();
-    if (threadId) {
-      setActiveThreadId(threadId);
-    }
-  }
-
-  function emitOutbound(raw: string): void {
-    let messages: RpcMessage[] | null = null;
-    if (isMonitorRelevantOutbound(raw)) {
-      messages = parseJsonMessages(raw);
-      const urlThreadId = extractThreadIdFromLocation();
-      for (let i = 0; i < messages.length; i++) {
-        const msg = messages[i];
-        if (
-          isPlainObject(msg) &&
-          msg._tag === "Request" &&
-          isPlainObject(msg.payload) &&
-          typeof msg.payload.threadId === "string" &&
-          (msg.tag === "orchestration.subscribeThread" || msg.tag === "peerLinks.subscribeThread")
-        ) {
-          const subThreadId = msg.payload.threadId;
-          knownThreads.add(subThreadId);
-          if (urlThreadId) {
-            setActiveThreadId(urlThreadId);
-          } else {
-            setActiveThreadId(subThreadId);
-          }
-        }
-      }
-    }
-    if (outboundListeners.size === 0) return;
-    for (const listener of outboundListeners) {
-      try {
-        listener(raw, messages);
-      } catch {
-        // Isolate plugin errors
-      }
-    }
-  }
-
-  function emitInbound(raw: string): void {
-    if (inboundListeners.size === 0) return;
-    let messages: RpcMessage[] | null = null;
-    if (isMonitorRelevantInbound(raw)) {
-      messages = hydrateInboundMessages(parseJsonMessages(raw));
-    }
-    for (const listener of inboundListeners) {
-      try {
-        listener(raw, messages);
-      } catch {
-        // Isolate plugin errors
-      }
-    }
-  }
-
-  function installWebSocketTap(targetGlobal: typeof globalThis = globalThis): boolean {
-    const NativeWebSocket = targetGlobal.WebSocket as
-      | (typeof WebSocket & { __t3CodePluginTapped?: boolean })
-      | undefined;
-    if (typeof NativeWebSocket !== "function" || NativeWebSocket.__t3CodePluginTapped) {
-      return false;
-    }
-
-    class PluginHostWebSocket extends NativeWebSocket {
-      static __t3CodePluginTapped = true;
-
-      constructor(url: string | URL, protocols?: string | string[]) {
-        if (protocols !== undefined) {
-          super(url, protocols);
-        } else {
-          super(url);
-        }
-
-        try {
-          super.addEventListener("message", (event: MessageEvent) => {
-            if (typeof event.data === "string") {
-              emitInbound(event.data);
-            }
-          });
-        } catch {
-          // Never interfere with host WebSocket flow
-        }
-      }
-
-      override send(data: Parameters<WebSocket["send"]>[0]): void {
-        if (typeof data === "string") {
-          emitOutbound(data);
-        }
-        super.send(data);
-      }
-    }
-
-    targetGlobal.WebSocket = PluginHostWebSocket as unknown as typeof WebSocket;
-    return true;
-  }
-
-  function installNavigationTap(): void {
-    if (!win?.history) return;
-    if (win.__t3CodePluginNavTapped) return;
-    win.__t3CodePluginNavTapped = true;
-
-    const wrap = (method: "pushState" | "replaceState"): void => {
-      const original = win.history?.[method];
-      if (typeof original !== "function" || !win.history) return;
-      win.history[method] = function wrappedHistory(this: unknown, ...args: unknown[]) {
-        const result = original.apply(this, args);
-        queueMicrotask(syncActiveThreadFromLocation);
-        return result;
-      };
-    };
-    wrap("pushState");
-    wrap("replaceState");
-    win.addEventListener?.("popstate", syncActiveThreadFromLocation);
-  }
-
-  function onDomReady(callback: () => void): () => void {
-    if (!doc || doc.readyState !== "loading") {
-      callback();
-      return () => {};
-    }
-    let cancelled = false;
-    const handler = () => {
-      if (!cancelled) callback();
-    };
-    doc.addEventListener?.("DOMContentLoaded", handler, { once: true });
-    return () => {
-      cancelled = true;
-      doc.removeEventListener?.("DOMContentLoaded", handler);
-    };
-  }
-
-  function mountPlugin(record: PluginRecord): void {
-    if (record.active || typeof record.def.setup !== "function") return;
+  };
+  const mountPlugin = (rec: T.PluginRecord) => {
+    if (rec.active || typeof rec.def.setup !== "function") return;
     const disposers: Array<() => void> = [];
     let disposed = false;
-
-    const ctx: PluginContext = {
+    const track = (u: () => void) => (disposers.push(u), u);
+    const drain = () =>
+      disposers
+        .splice(0)
+        .reverse()
+        .forEach((fn) => safeCall(fn));
+    const reg = (r: typeof hudTabs) => (d: T.HudRegistrationDef) =>
+      track(r.register({ pluginId: rec.def.id, ...d }));
+    const ctx: T.PluginContext = {
+      ...host,
       host,
-      storage,
-      onRpcOutbound(fn) {
-        outboundListeners.add(fn);
-        const unsub = () => outboundListeners.delete(fn);
-        disposers.push(unsub);
-        return unsub;
-      },
-      onRpcInbound(fn) {
-        inboundListeners.add(fn);
-        const unsub = () => inboundListeners.delete(fn);
-        disposers.push(unsub);
-        return unsub;
-      },
-      onThreadChange(fn) {
-        threadChangeListeners.add(fn);
-        const unsub = () => threadChangeListeners.delete(fn);
-        disposers.push(unsub);
-        return unsub;
-      },
-      onLocaleChange(fn) {
-        localeChangeListeners.add(fn);
-        const unsub = () => localeChangeListeners.delete(fn);
-        disposers.push(unsub);
-        return unsub;
-      },
-      onHudModeChange(fn) {
-        hudModeChangeListeners.add(fn);
-        const unsub = () => hudModeChangeListeners.delete(fn);
-        disposers.push(unsub);
-        return unsub;
-      },
-      getHudMode: () => hudMode,
-      setHudMode,
-      getLocale: () => currentLocale,
-      getLocalePreference: () => localePreference,
-      getDetectedLocale: () => detectedLocale,
-      setLocalePreference,
-      createTranslator,
-      getActiveThreadId: () => activeThreadId,
-      onDomReady(fn) {
-        const cancel = onDomReady(() => {
-          if (!disposed) fn();
-        });
-        disposers.push(cancel);
-        return cancel;
-      },
-      registerHudTab(def) {
-        const unsub = registerHudTab({ pluginId: record.def.id, ...def });
-        disposers.push(unsub);
-        return unsub;
-      },
-      registerPillSegment(def) {
-        const unsub = registerPillSegment({ pluginId: record.def.id, ...def });
-        disposers.push(unsub);
-        return unsub;
-      },
-      registerDockedWidget(def) {
-        const unsub = registerDockedWidget({ pluginId: record.def.id, ...def });
-        disposers.push(unsub);
-        return unsub;
-      },
-      requestHudRender,
+      onRpcOutbound: (fn) => addListener(outL, fn, disposers),
+      onRpcInbound: (fn) => addListener(inL, fn, disposers),
+      onThreadChange: (fn) => addListener(threadL, fn, disposers),
+      onLocaleChange: (fn) => addListener(localeL, fn, disposers),
+      onHudModeChange: (fn) => addListener(modeL, fn, disposers),
+      onDomReady: (fn) => track(host.onDomReady(() => void (!disposed && fn()))),
+      registerHudTab: reg(hudTabs),
+      registerPillSegment: reg(pillSegments),
+      registerDockedWidget: reg(dockedWidgets),
     };
-
     try {
-      const handle = record.def.setup(ctx);
-      record.active = true;
-      record.dispose = () => {
+      const handle = rec.def.setup(ctx);
+      rec.active = true;
+      rec.dispose = () => {
         if (disposed) return;
         disposed = true;
         try {
-          if (handle && typeof handle === "object" && typeof handle.dispose === "function") {
-            handle.dispose();
-          } else if (typeof handle === "function") {
-            handle();
-          }
+          if (typeof handle === "function") handle();
+          else if (isPlainObject(handle) && typeof handle.dispose === "function") handle.dispose();
         } finally {
-          while (disposers.length > 0) {
-            const fn = disposers.pop();
-            try {
-              fn?.();
-            } catch {
-              // Ignore disposer error
-            }
-          }
-          record.active = false;
-          record.dispose = null;
+          drain();
+          rec.active = false;
+          rec.dispose = null;
         }
       };
     } catch (err) {
-      console.error(`[T3HUD] Failed to mount plugin "${record.def.id}":`, err);
-      while (disposers.length > 0) {
-        try {
-          disposers.pop()?.();
-        } catch {
-          // Ignore
-        }
-      }
+      console.error(`[T3HUD] Failed to mount plugin "${rec.def.id}":`, err);
+      drain();
     }
-  }
-
-  function unmountPlugin(record: PluginRecord): void {
-    if (!record.active || !record.dispose) return;
-    try {
-      record.dispose();
-    } catch (err) {
-      console.error(`[T3HUD] Failed to dispose plugin "${record.def.id}":`, err);
-    }
-  }
-
-  function isEnabled(pluginId: string): boolean {
-    const record = plugins.get(pluginId);
-    if (!record) return false;
-    if (Object.prototype.hasOwnProperty.call(enabledOverrides, pluginId)) {
-      return Boolean(enabledOverrides[pluginId]);
-    }
-    return record.def.defaultEnabled !== false;
-  }
-
-  function setEnabled(pluginId: string, enabled: boolean): boolean {
-    const record = plugins.get(pluginId);
-    if (!record) return false;
-    const next = Boolean(enabled);
-    enabledOverrides[pluginId] = next;
-    saveEnabledOverrides();
-    if (next) mountPlugin(record);
-    else unmountPlugin(record);
-    notifyRegistry();
-    return true;
-  }
-
-  function registerPlugin(def: PluginDefinition): PluginRecord {
-    if (!def || typeof def.id !== "string" || !def.id.trim()) {
-      throw new Error("Plugin definition must include a non-empty string `id`.");
-    }
-    const existing = plugins.get(def.id);
-    if (existing) {
-      unmountPlugin(existing);
-    }
-    const record: PluginRecord = {
-      def: {
-        defaultEnabled: true,
-        ...def,
-      },
-      active: false,
-      dispose: null,
-    };
-    plugins.set(def.id, record);
-    if (isEnabled(def.id)) {
-      mountPlugin(record);
-    }
-    notifyRegistry();
-    return record;
-  }
-
-  function listPlugins(): PluginInfo[] {
-    return [...plugins.values()].map((record) => ({
-      id: record.def.id,
-      name: record.def.name || record.def.id,
-      description: record.def.description || "",
-      version: record.def.version || "0.0.1",
-      enabled: isEnabled(record.def.id),
-      active: record.active,
-    }));
-  }
-
-  const host: PluginHost = {
+  };
+  const host: T.PluginHost = {
     version: "0.0.1",
     storage,
-    registerPlugin,
-    isEnabled,
-    setEnabled,
-    listPlugins,
     getActiveThreadId: () => activeThreadId,
-    setActiveThreadId,
-    onThreadChange(fn) {
-      threadChangeListeners.add(fn);
-      return () => threadChangeListeners.delete(fn);
-    },
     getHudMode: () => hudMode,
-    setHudMode,
-    onHudModeChange(fn) {
-      hudModeChangeListeners.add(fn);
-      return () => hudModeChangeListeners.delete(fn);
-    },
     getLocale: () => currentLocale,
     getDetectedLocale: () => detectedLocale,
     getLocalePreference: () => localePreference,
-    setLocalePreference,
-    syncLocaleFromHost,
-    createTranslator,
-    onDomReady,
-    onLocaleChange(fn) {
-      localeChangeListeners.add(fn);
-      return () => localeChangeListeners.delete(fn);
+    requestHudRender: () => notifyHud("render"),
+    onThreadChange: (fn) => addListener(threadL, fn),
+    onHudModeChange: (fn) => addListener(modeL, fn),
+    onLocaleChange: (fn) => addListener(localeL, fn),
+    subscribeRegistry: (fn) => addListener(registryL, fn),
+    subscribeHud: (fn) => addListener(hudL, fn),
+    registerHudTab: hudTabs.register,
+    listHudTabs: hudTabs.list,
+    registerPillSegment: pillSegments.register,
+    listPillSegments: pillSegments.list,
+    registerDockedWidget: dockedWidgets.register,
+    listDockedWidgets: dockedWidgets.list,
+    setActiveThreadId(threadId) {
+      if (!threadId || typeof threadId !== "string") return;
+      knownThreads.add(threadId);
+      if (threadId !== activeThreadId) emitSet(threadL, (activeThreadId = threadId));
     },
-    subscribeRegistry(fn) {
-      registryListeners.add(fn);
-      return () => registryListeners.delete(fn);
+    syncActiveThreadFromLocation: () => host.setActiveThreadId(extractThreadId() ?? ""),
+    setHudMode(nextMode) {
+      const norm = typeof nextMode === "string" ? nextMode.trim() : "";
+      if (!VALID_HUD_MODES.has(norm) || norm === hudMode) return hudMode;
+      writeStore(HUD_MODE_KEY, (hudMode = norm as T.HudMode));
+      emitSet(modeL, hudMode);
+      notifyHud("mode");
+      return hudMode;
     },
-    registerHudTab,
-    listHudTabs,
-    registerPillSegment,
-    listPillSegments,
-    registerDockedWidget,
-    listDockedWidgets,
-    requestHudRender,
-    subscribeHud,
-    installWebSocketTap,
-    installNavigationTap,
-    installLocaleObserver,
-    emitOutbound,
-    emitInbound,
-    syncActiveThreadFromLocation,
+    setLocalePreference(pref) {
+      const next = typeof pref === "string" && pref.trim() ? pref.trim() : "auto";
+      if (next === localePreference) return;
+      writeStore(LOCALE_KEY, (localePreference = next));
+      refreshLocale(true);
+    },
+    syncLocaleFromHost() {
+      const prev = detectedLocale;
+      refreshLocale((detectedLocale = readHostLocale()) !== prev && localePreference === "auto");
+    },
+    createTranslator: (dicts) => (key, params) => {
+      const fb = dicts.en ?? {};
+      const d = dicts[resolveDictionaryLocale(currentLocale, dicts)] ?? fb;
+      const s = String(
+        (Object.hasOwn(d, key) ? d[key] : Object.hasOwn(fb, key) ? fb[key] : key) ?? "",
+      );
+      if (!params) return s;
+      return s.replace(/\{(\w+)\}/g, (m, k: string) =>
+        Object.hasOwn(params, k) && params[k] !== undefined ? String(params[k]) : m,
+      );
+    },
+    onDomReady(cb) {
+      if (!doc || doc.readyState !== "loading") return (cb(), () => {});
+      let live = true;
+      const fn = () => void (live && cb());
+      doc.addEventListener?.("DOMContentLoaded", fn, { once: true });
+      return () => void ((live = false), doc.removeEventListener?.("DOMContentLoaded", fn));
+    },
+    emitOutbound(raw) {
+      const msgs = isMonitorRelevantOutbound(raw) ? parseJsonMessages(raw) : null;
+      const urlId = msgs ? extractThreadId() : null;
+      for (const m of msgs ?? []) {
+        if (!isPlainObject(m) || m._tag !== "Request" || !isPlainObject(m.payload)) continue;
+        const tid = m.payload.threadId;
+        const isSub =
+          m.tag === "orchestration.subscribeThread" || m.tag === "peerLinks.subscribeThread";
+        if (typeof tid === "string" && isSub) {
+          knownThreads.add(tid);
+          host.setActiveThreadId(urlId || tid);
+        }
+      }
+      if (outL.size) emitSet(outL, raw, msgs);
+    },
+    emitInbound(raw) {
+      if (!inL.size) return;
+      const msgs = isMonitorRelevantInbound(raw)
+        ? hydrateInboundMessages(parseJsonMessages(raw))
+        : null;
+      emitSet(inL, raw, msgs);
+    },
+    isEnabled(id) {
+      const rec = plugins.get(id);
+      return !!rec && Boolean(enabledOverrides[id] ?? rec.def.defaultEnabled !== false);
+    },
+    registerPlugin(def) {
+      if (!def || typeof def.id !== "string" || !def.id.trim())
+        throw new Error("Plugin definition must include a non-empty string `id`.");
+      const prev = plugins.get(def.id);
+      if (prev) unmountPlugin(prev);
+      const d = { defaultEnabled: true, ...def };
+      const rec: T.PluginRecord = { def: d, active: false, dispose: null };
+      plugins.set(def.id, rec);
+      if (host.isEnabled(def.id)) mountPlugin(rec);
+      emitSet(registryL);
+      return rec;
+    },
+    setEnabled(id, enabled) {
+      const rec = plugins.get(id);
+      if (!rec) return false;
+      const next = (enabledOverrides[id] = Boolean(enabled));
+      writeStore(ENABLED_KEY, JSON.stringify(enabledOverrides));
+      (next ? mountPlugin : unmountPlugin)(rec);
+      emitSet(registryL);
+      return true;
+    },
+    listPlugins: () =>
+      [...plugins.values()].map(({ def: d, active }) => ({
+        id: d.id,
+        name: d.name || d.id,
+        description: d.description || "",
+        version: d.version || "0.0.1",
+        enabled: host.isEnabled(d.id),
+        active,
+      })),
+    installWebSocketTap(g = globalThis) {
+      const WS = g.WebSocket as (typeof WebSocket & { __t3CodePluginTapped?: boolean }) | undefined;
+      if (typeof WS !== "function" || WS.__t3CodePluginTapped) return false;
+      class TappedWS extends WS {
+        static __t3CodePluginTapped = true;
+        constructor(url: string | URL, protocols?: string | string[]) {
+          if (protocols !== undefined) super(url, protocols);
+          else super(url);
+          const onMsg = (e: MessageEvent) =>
+            void (typeof e.data === "string" && host.emitInbound(e.data));
+          safeCall(() => super.addEventListener("message", onMsg));
+        }
+        override send(data: Parameters<WebSocket["send"]>[0]) {
+          if (typeof data === "string") host.emitOutbound(data);
+          super.send(data);
+        }
+      }
+      g.WebSocket = TappedWS as unknown as typeof WebSocket;
+      return true;
+    },
+    installNavigationTap() {
+      if (!win?.history || win.__t3CodePluginNavTapped) return;
+      win.__t3CodePluginNavTapped = true;
+      for (const m of ["pushState", "replaceState"] as const) {
+        const orig = win.history[m];
+        if (typeof orig !== "function") continue;
+        win.history[m] = function (this: unknown, ...args: unknown[]) {
+          const res = orig.apply(this, args);
+          queueMicrotask(host.syncActiveThreadFromLocation);
+          return res;
+        };
+      }
+      win.addEventListener?.("popstate", host.syncActiveThreadFromLocation);
+    },
+    installLocaleObserver() {
+      host.syncLocaleFromHost();
+      const root = doc?.documentElement;
+      const Obs = win?.MutationObserver ?? globalThis.MutationObserver;
+      if (!root || typeof Obs !== "function" || root.__t3CodePluginLangObserved) return null;
+      root.__t3CodePluginLangObserved = true;
+      const obs = new Obs(host.syncLocaleFromHost);
+      obs.observe(root as unknown as Node, { attributes: true, attributeFilter: ["lang", "dir"] });
+      return obs;
+    },
   };
-
   return host;
 }
-
-// Auto-install on globalThis in browser / script contexts
 if (typeof globalThis !== "undefined") {
-  globalThis.T3CodePluginHostFactory = {
-    createPluginHost,
-    resolveDictionaryLocale,
-  };
+  globalThis.T3CodePluginHostFactory = { createPluginHost, resolveDictionaryLocale };
   if (typeof window !== "undefined" && !globalThis.T3HUD && !globalThis.T3CodePlugin) {
-    const globalHost = createPluginHost();
-    globalHost.installWebSocketTap(globalThis);
-    globalHost.installNavigationTap();
-    globalHost.installLocaleObserver();
-    globalHost.syncActiveThreadFromLocation();
-    globalThis.T3HUD = globalHost;
-    globalThis.T3CodePlugin = globalHost;
+    const h = createPluginHost();
+    h.installWebSocketTap(globalThis);
+    h.installNavigationTap();
+    h.installLocaleObserver();
+    h.syncActiveThreadFromLocation();
+    globalThis.T3HUD = globalThis.T3CodePlugin = h;
   }
 }

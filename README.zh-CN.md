@@ -20,15 +20,24 @@ T3HUD 通过 T3 Code 官方的 **View → Use Custom Frontend…** 入口，在�
 
 ## 两种专注模式
 
-- **会话详情（默认）**。原生嵌入 T3 Code 右侧「会话详情」滚动区域内部，顶部展示 Decode `tok/s`、心电图动态状态图标、首字耗时与累计输出 Token 及设置入口；下方为每秒更新一次的平滑 TPS 曲线（带虚线峰值参考线与悬浮十字准星读数）。
+- **会话详情（默认）**。原生嵌入 T3 Code 右侧「会话详情」滚动区域内部，顶部展示 Decode `tok/s`、心电图动态状态图标、首字耗时与累计输出 Token 及设置入口；下方为固定 60 秒实时 TPS 图表（带 Y 轴刻度、虚线峰值参考线与悬浮十字准星读数）。
 - **输入框**。在输入框模型选择器左侧展示紧凑的实时 `tok/s`（支持主聊与侧聊独立展示），空闲时显示极简图标 + `-` 方便一键打开设置，数字跳动时不影响右侧控件位置。任意界面按 `Option+T`（`Alt+T`）也可打开设置。
 
 ## 核心特点
 
-- **行业标准 Decode TPS + 结束精确值**。扣除首字等待（TTFT）与工具执行耗时，流式阶段实时纳入思考内容、正文与工具入参估算；轮次结束后自动切换为服务端精确上报的 `turnTokenUsage.outputTokens`。
-- **1 秒定型曲线**。100 点滑动窗口覆盖最近 100 秒，运行中按整秒边界更新，平滑展示速率波动、停顿回落与工具等待区间，配虚线峰值标记。
+- **标准 Decode TPS + 结束精确值**。采用 Ollama / llama.cpp 口径：输出 Token 除以有效解码时间，扣除首字等待（TTFT）、工具执行耗时，以及工具结束后进入下一模型步骤的首字等待。流式阶段结合文本估算与服务端实时 `tokenUsage` 增量，轮次结束后自动切换为服务端精确上报的 `turnTokenUsage.outputTokens`；无活跃调用时展示本地持久化的历史速度数据。
+- **即时、不回溯的实时图表**。每 250 ms 采样一次最近 1 秒的 Token 速率（覆盖流式思考文本与服务端实时 `tokenUsage` 输出增量），固定展示 60 秒时间窗。工具执行区间自动断线并以浅橙色区带标注，不把解码曲线强行拉到 0；历史点不会被回填或被未来样本平滑，Y 轴使用稳定整数刻度。
+- **整个 Session 详情**。汇总线程内各轮精确 `turnTokenUsage`，展示输入/输出/总 Token、缓存读写与命中率、推理 Token、服务商账本中的其他用量、工具调用次数、耗时与费用。当前上下文占用来自 T3 的 `providerThreads[].contextUsage`；若压缩记录的 `afterTokenCount` 更新，则以压缩后的上下文大小为准。
 - **主聊 / 侧聊独立隔离**。基于 T3 Code 原生 DOM 线程焦点键与侧聊容器绑定，不同会话互不串数据。
 - **主题与多语言自动同步**。复用 T3 Code CSS 变量实时适配浅色、深色与自定义主题；监听 `<html lang>` 自动跟随 T3 界面语言（支持简体中文、繁體中文、English、日本語、한국어）。
+
+## 统计口径
+
+- **Decode TPS** = 输出 Token ÷ 有效解码时间。排除 TTFT 与工具执行时间，也排除工具完成后到下一模型步骤首个输出 Token 之间的等待时间。
+- **TTFT** = 轮次开始到首个输出 Token。
+- **实时曲线** = 最近 1 秒 Token 速率，每 250 ms 采样一次；固定 60 秒时间窗、线性连线、整数 Y 轴刻度。
+- **Session 累计** = 线程内各轮精确 `turnTokenUsage` 求和；缓存与推理 Token 属于子集，不重复相加；`otherUsage` 单独展示。
+- **参考项目**：Ollama `eval_count / eval_duration`、llama.cpp server `predicted_n / predicted_ms`，以及 T3 Code 的 `turnTokenUsage` / `ThreadTokenUsageSnapshot` 协议字段。
 
 ## 快速上手
 
@@ -76,8 +85,8 @@ npm run build:clean
 ### 目录结构
 
 - `src/core/plugin-host.ts` — 公共 WebSocket RPC 监听、线程追踪、语言同步与展示模式持久化。
-- `src/core/tps-engine.ts` — Decode TPS、TTFT、工具耗时排除、1 秒滑动曲线引擎与模型排行。
-- `src/ui/` — React + TypeScript + Radix UI 组件（`App`、`ThreadDetailsCard`、`TpsCurveChart`、`ModelInlineBadge`、`SettingsPopover`、`EcgIcon`、`i18n`）。
+- `src/core/tps-engine.ts` — Decode TPS、TTFT、工具耗时与工具后 TTFT 排除、250 ms 实时采样、60 秒滚动曲线与模型排行。
+- `src/ui/` — React + TypeScript + Radix UI 组件（`App`、`ThreadDetailsCard`、`SessionDetails`、`TpsCurveChart`、`ModelInlineBadge`、`SettingsPopover`、`EcgIcon`、`i18n`）。
 - `scripts/t3-asar-plugin.ts` & `vite.config.ts` — Vite+ 构建配置、ASAR 解包与带缓存指纹的 HTML 注入插件。
 - `test/` — 插件宿主与 TPS 引擎单元测试。
 

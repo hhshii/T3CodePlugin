@@ -1,5 +1,4 @@
-import { createRoot } from "react-dom/client";
-import type { Root } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import "../core/types.ts";
 import { App } from "./App.tsx";
 import "./styles.css";
@@ -7,11 +6,7 @@ import "./styles.css";
 (function bootstrapT3PluginUi() {
   const Host = globalThis.T3HUD ?? globalThis.T3CodePlugin;
   const Engine = globalThis.T3TpsEngine;
-  if (!Host || !Engine) {
-    console.warn("[T3HUD] Host or T3TpsEngine unavailable; UI skipped.");
-    return;
-  }
-
+  if (!Host || !Engine) return console.warn("[T3HUD] Host or T3TpsEngine unavailable; UI skipped.");
   Host.registerPlugin({
     id: "tps-monitor",
     name: "TPS Monitor",
@@ -19,69 +14,41 @@ import "./styles.css";
     description:
       "Minimalist TPS curve in Thread Details and live tok/s in the Composer powered by Vite+ & TypeScript.",
     defaultEnabled: true,
-
     setup(ctx) {
-      const store = new Engine.TpsStore({
-        storage: ctx.storage,
-        autoSwitchOnSubscribe: false,
-      });
-
-      const initialThreadId = ctx.getActiveThreadId();
-      if (initialThreadId) {
-        store.setActiveThreadId(initialThreadId);
-      }
-
-      ctx.onRpcOutbound((raw, parsed) => {
-        if (parsed !== null) {
-          if (parsed.length > 0) store.handleOutboundMessage(raw, parsed);
-        } else {
-          store.handleOutboundMessage(raw);
-        }
-      });
-
-      ctx.onRpcInbound((raw, parsed) => {
-        if (parsed !== null) {
-          if (parsed.length > 0) store.handleInboundMessage(raw, parsed);
-        } else {
-          store.handleInboundMessage(raw);
-        }
-      });
-
-      ctx.onThreadChange((threadId) => store.setActiveThreadId(threadId));
-
+      const store = new Engine.TpsStore({ storage: ctx.storage, autoSwitchOnSubscribe: false });
+      const tid = ctx.getActiveThreadId();
+      if (tid) store.setActiveThreadId(tid);
+      ctx.onRpcOutbound((r, p) =>
+        p ? p.length && store.handleOutboundMessage(r, p) : store.handleOutboundMessage(r),
+      );
+      ctx.onRpcInbound((r, p) =>
+        p ? p.length && store.handleInboundMessage(r, p) : store.handleInboundMessage(r),
+      );
+      ctx.onThreadChange((id) => store.setActiveThreadId(id));
       globalThis.__T3_TPS__ = {
         store,
         engine: Engine,
         host: ctx.host,
-        getSummary: (threadId) => store.getThreadSummary(threadId),
+        getSummary: (id) => store.getThreadSummary(id),
         getLeaderboard: () => store.getModelLeaderboard(),
         getMode: () => ctx.host.getHudMode(),
         setMode: (mode) => ctx.host.setHudMode(mode),
       };
-
-      let reactRoot: Root | null = null;
-      let container: HTMLDivElement | null = null;
-
+      let root: Root | null = null;
+      let el: HTMLDivElement | null = null;
       ctx.onDomReady(() => {
         if (document.getElementById("t3-plugin-react-root")) return;
-        container = document.createElement("div");
-        container.id = "t3-plugin-react-root";
-        container.style.display = "contents";
-        document.body.appendChild(container);
-        reactRoot = createRoot(container);
-        reactRoot.render(<App host={ctx.host} engine={Engine} store={store} />);
+        el = Object.assign(document.createElement("div"), { id: "t3-plugin-react-root" });
+        el.style.display = "contents";
+        document.body.appendChild(el);
+        root = createRoot(el);
+        root.render(<App host={ctx.host} engine={Engine} store={store} />);
       });
-
       return {
         dispose() {
-          if (reactRoot) {
-            reactRoot.unmount();
-            reactRoot = null;
-          }
-          if (container && container.parentNode) {
-            container.parentNode.removeChild(container);
-            container = null;
-          }
+          root?.unmount();
+          el?.remove();
+          root = el = null;
         },
       };
     },

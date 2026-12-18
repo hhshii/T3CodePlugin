@@ -2,251 +2,124 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { build } from "vite-plus";
-import type { Plugin } from "vite-plus";
+import { build, type Plugin } from "vite-plus";
 
-interface AsarNode {
-  files?: Record<string, AsarNode>;
-  size?: number;
-  offset?: string;
-  unpacked?: boolean;
-}
-
-interface BaseMeta {
-  asarPath: string;
-  asarMtimeMs: number;
-  asarSize: number;
-}
-
-export interface T3AsarPluginOptions {
-  projectRoot: string;
-  distDir: string;
-  forceClean?: boolean;
-}
-
-const CORE_ENTRIES = [
-  { name: "plugin-host", src: "src/core/plugin-host.ts", out: "plugin-host.js" },
-  { name: "tps-engine", src: "src/core/tps-engine.ts", out: "tps-engine.js" },
+type AsarFiles = Record<string, AsarNode>;
+type AsarNode = { files?: AsarFiles; size?: number; offset?: string; unpacked?: boolean };
+export type T3AsarPluginOptions = { projectRoot: string; distDir: string; forceClean?: boolean };
+const CORE = [
+  ["src/core/plugin-host.ts", "plugin-host.js", "__T3PluginHostBundle"],
+  ["src/core/tps-engine.ts", "tps-engine.js", "__T3TpsEngineBundle"],
 ] as const;
-
+const readAt = (fd: number, len: number, pos: number) => {
+  const buf = Buffer.alloc(len);
+  if (len > 0) fs.readSync(fd, buf, 0, len, pos);
+  return buf;
+};
 function findT3Asar(): string {
-  const candidates: string[] = [];
-  if (process.env.T3_CODE_ASAR) {
-    candidates.push(process.env.T3_CODE_ASAR);
-  }
-  if (process.env.T3_CODE_APP) {
-    candidates.push(path.join(process.env.T3_CODE_APP, "Contents/Resources/app.asar"));
-  }
-  candidates.push(
-    "/Applications/T3 Code (Beta).app/Contents/Resources/app.asar",
-    "/Applications/T3 Code.app/Contents/Resources/app.asar",
-    path.join(os.homedir(), "Applications/T3 Code (Beta).app/Contents/Resources/app.asar"),
-    path.join(os.homedir(), "Applications/T3 Code.app/Contents/Resources/app.asar"),
-  );
-
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
+  const rel = "Contents/Resources/app.asar";
+  const list = [
+    process.env.T3_CODE_ASAR,
+    process.env.T3_CODE_APP && path.join(process.env.T3_CODE_APP, rel),
+    ...["/Applications", path.join(os.homedir(), "Applications")].flatMap((r) =>
+      ["T3 Code (Beta).app", "T3 Code.app"].map((a) => path.join(r, a, rel)),
+    ),
+  ].filter((c): c is string => Boolean(c));
+  const found = list.find(fs.existsSync);
+  if (found) return found;
+  const checked = list.map((c) => `  - ${c}`).join("\n");
   throw new Error(
-    `Could not locate T3 Code app.asar. Checked:\n${candidates.map((c) => `  - ${c}`).join("\n")}\nSet T3_CODE_APP or T3_CODE_ASAR to specify the installed T3 Code path.`,
+    `Could not locate T3 Code app.asar. Checked:\n${checked}\nSet T3_CODE_APP or T3_CODE_ASAR to specify the installed T3 Code path.`,
   );
 }
-
-function readAsarHeader(fd: number): { header: AsarNode; dataOffset: number } {
-  const preamble = Buffer.alloc(16);
-  fs.readSync(fd, preamble, 0, 16, 0);
-  const headerPickleSize = preamble.readUInt32LE(4);
-  const headerStringLength = preamble.readUInt32LE(12);
-  const headerBuf = Buffer.alloc(headerStringLength);
-  fs.readSync(fd, headerBuf, 0, headerStringLength, 16);
-  const header = JSON.parse(headerBuf.toString("utf8")) as AsarNode;
-  const dataOffset = 8 + headerPickleSize;
-  return { header, dataOffset };
-}
-
-function getAsarNode(header: AsarNode, relPath: string): AsarNode | null {
-  let node: AsarNode | undefined = header;
-  for (const segment of relPath.split("/").filter(Boolean)) {
-    if (!node || !node.files || !node.files[segment]) {
-      return null;
-    }
-    node = node.files[segment];
-  }
-  return node ?? null;
-}
-
-function extractAsarDirectory(
-  fd: number,
-  dataOffset: number,
-  node: AsarNode,
-  destDir: string,
-): number {
-  fs.mkdirSync(destDir, { recursive: true });
-  let fileCount = 0;
-
-  for (const [name, entry] of Object.entries(node.files ?? {})) {
-    const targetPath = path.join(destDir, name);
-    if (entry.files) {
-      fileCount += extractAsarDirectory(fd, dataOffset, entry, targetPath);
-    } else if (!entry.unpacked) {
-      const size = Number(entry.size ?? 0);
-      const offset = dataOffset + Number(entry.offset ?? 0);
-      const buf = Buffer.alloc(size);
-      if (size > 0) {
-        fs.readSync(fd, buf, 0, size, offset);
-      }
-      fs.writeFileSync(targetPath, buf);
-      fileCount += 1;
+function extractAsarDir(fd: number, dataOffset: number, node: AsarNode, dest: string): number {
+  fs.mkdirSync(dest, { recursive: true });
+  let count = 0;
+  for (const [name, e] of Object.entries(node.files ?? {})) {
+    const target = path.join(dest, name);
+    if (e.files) count += extractAsarDir(fd, dataOffset, e, target);
+    else if (!e.unpacked) {
+      fs.writeFileSync(target, readAt(fd, Number(e.size ?? 0), dataOffset + Number(e.offset ?? 0)));
+      count += 1;
     }
   }
-
-  return fileCount;
+  return count;
 }
-
 function ensureBaseFrontendExtracted(distDir: string, forceClean: boolean): void {
-  const baseMetaPath = path.join(distDir, ".t3-base-meta.json");
-  const baseHtmlPath = path.join(distDir, ".index.base.html");
-
+  const metaPath = path.join(distDir, ".t3-base-meta.json");
+  const htmlPath = path.join(distDir, ".index.base.html");
   const asarPath = findT3Asar();
-  const stat = fs.statSync(asarPath);
-  const expectedMeta: BaseMeta = {
-    asarPath,
-    asarMtimeMs: stat.mtimeMs,
-    asarSize: stat.size,
-  };
-
-  if (!forceClean && fs.existsSync(baseMetaPath) && fs.existsSync(baseHtmlPath)) {
+  const { mtimeMs, size } = fs.statSync(asarPath);
+  const meta = { asarPath, asarMtimeMs: mtimeMs, asarSize: size };
+  if (!forceClean && fs.existsSync(metaPath) && fs.existsSync(htmlPath)) {
     try {
-      const prev = JSON.parse(fs.readFileSync(baseMetaPath, "utf8")) as BaseMeta;
-      if (
-        prev.asarPath === expectedMeta.asarPath &&
-        prev.asarMtimeMs === expectedMeta.asarMtimeMs &&
-        prev.asarSize === expectedMeta.asarSize
-      ) {
-        return;
-      }
-    } catch {
-      // Re-extract if metadata is unreadable
-    }
+      const p = JSON.parse(fs.readFileSync(metaPath, "utf8")) as typeof meta;
+      if (p.asarPath === asarPath && p.asarMtimeMs === mtimeMs && p.asarSize === size) return;
+    } catch {}
   }
-
-  if (forceClean && fs.existsSync(distDir)) {
-    fs.rmSync(distDir, { recursive: true, force: true });
-  }
+  if (forceClean) fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(distDir, { recursive: true });
-
   const fd = fs.openSync(asarPath, "r");
   try {
-    const { header, dataOffset } = readAsarHeader(fd);
-    const clientNode = getAsarNode(header, "apps/server/dist/client");
-    if (!clientNode || !clientNode.files) {
-      throw new Error(`apps/server/dist/client not found inside ${asarPath}`);
-    }
-    const count = extractAsarDirectory(fd, dataOffset, clientNode, distDir);
-    const baseHtml = fs.readFileSync(path.join(distDir, "index.html"), "utf8");
-    fs.writeFileSync(baseHtmlPath, baseHtml, "utf8");
-    fs.writeFileSync(baseMetaPath, JSON.stringify(expectedMeta, null, 2), "utf8");
+    const pre = readAt(fd, 16, 0);
+    let node: AsarNode | undefined = JSON.parse(readAt(fd, pre.readUInt32LE(12), 16).toString());
+    for (const seg of ["apps", "server", "dist", "client"]) node = node?.files?.[seg];
+    if (!node?.files) throw new Error(`apps/server/dist/client not found inside ${asarPath}`);
+    const count = extractAsarDir(fd, 8 + pre.readUInt32LE(4), node, distDir);
+    fs.copyFileSync(path.join(distDir, "index.html"), htmlPath);
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
     console.log(`[T3HUD] Extracted ${count} bundled frontend files from:\n  ${asarPath}`);
   } finally {
     fs.closeSync(fd);
   }
 }
-
-export function t3CustomFrontendPlugin(options: T3AsarPluginOptions): Plugin {
-  const { projectRoot, distDir, forceClean = false } = options;
-  let buildStartedAt = 0;
+export function t3CustomFrontendPlugin(opts: T3AsarPluginOptions): Plugin {
+  const { projectRoot, distDir, forceClean = false } = opts;
+  let t0 = 0;
   let isWatch = false;
-
   return {
     name: "t3-code-custom-frontend",
     apply: "build",
-
-    configResolved(config) {
-      isWatch = Boolean(config.build.watch);
-    },
-
+    configResolved: (c) => void (isWatch = Boolean(c.build.watch)),
     buildStart() {
-      buildStartedAt = Date.now();
+      t0 = Date.now();
       ensureBaseFrontendExtracted(distDir, forceClean || process.env.T3_CLEAN === "1");
-      // Watch core TS files in watch mode so edits trigger full rebuild + re-injection
-      if (isWatch) {
-        for (const entry of CORE_ENTRIES) {
-          this.addWatchFile(path.join(projectRoot, entry.src));
-        }
-        this.addWatchFile(path.join(projectRoot, "src/core/types.ts"));
-      }
+      if (isWatch)
+        for (const p of [...CORE.map(([s]) => s), "src/core/types.ts"])
+          this.addWatchFile(path.join(projectRoot, p));
     },
-
     async closeBundle() {
-      const coreOutDir = path.join(distDir, "t3-plugin", "core");
-      const uiOutDir = path.join(distDir, "t3-plugin", "ui");
-      fs.mkdirSync(coreOutDir, { recursive: true });
-
-      // Bundle synchronous pre-bootstrap core scripts as standalone IIFEs via Vite+
-      for (const entry of CORE_ENTRIES) {
-        await build({
-          configFile: false,
-          logLevel: "silent",
-          build: {
-            emptyOutDir: false,
-            outDir: coreOutDir,
-            minify: !isWatch,
-            target: "es2022",
-            lib: {
-              entry: path.join(projectRoot, entry.src),
-              formats: ["iife"],
-              name: entry.name === "plugin-host" ? "__T3PluginHostBundle" : "__T3TpsEngineBundle",
-              fileName: () => entry.out,
-            },
-          },
-        });
+      const [coreDir, uiDir] = ["core", "ui"].map((d) => path.join(distDir, "t3-plugin", d));
+      fs.mkdirSync(coreDir, { recursive: true });
+      const base = { emptyOutDir: false, outDir: coreDir, minify: !isWatch, target: "es2022" };
+      for (const [src, out, name] of CORE) {
+        const entry = path.join(projectRoot, src);
+        const lib = { entry, formats: ["iife" as const], name, fileName: () => out };
+        await build({ configFile: false, logLevel: "silent", build: { ...base, lib } });
       }
-
-      // Compute content hash across all plugin assets for Electron t3code:// cache busting
+      const [uiJs, uiCss] = ["js", "css"].map((ext) => path.join(uiDir, `t3-plugin-ui.${ext}`));
       const hash = crypto.createHash("sha1");
-      for (const entry of CORE_ENTRIES) {
-        const outPath = path.join(coreOutDir, entry.out);
-        if (fs.existsSync(outPath)) hash.update(fs.readFileSync(outPath));
-      }
-      const uiJsPath = path.join(uiOutDir, "t3-plugin-ui.js");
-      const uiCssPath = path.join(uiOutDir, "t3-plugin-ui.css");
-      if (fs.existsSync(uiJsPath)) hash.update(fs.readFileSync(uiJsPath));
-      if (fs.existsSync(uiCssPath)) hash.update(fs.readFileSync(uiCssPath));
-
-      const buildTag = hash.digest("hex").slice(0, 10);
-      const suffix = `?v=${buildTag}`;
-      const tags = ["    <!-- T3HUD Host & React UI (built with Vite+ & TypeScript) -->"];
-
-      for (const entry of CORE_ENTRIES) {
-        tags.push(`    <script src="/t3-plugin/core/${entry.out}${suffix}"></script>`);
-      }
-      if (fs.existsSync(uiCssPath)) {
-        tags.push(`    <link rel="stylesheet" href="/t3-plugin/ui/t3-plugin-ui.css${suffix}" />`);
-      }
-      tags.push(`    <script defer src="/t3-plugin/ui/t3-plugin-ui.js${suffix}"></script>`);
-
-      const baseHtmlPath = path.join(distDir, ".index.base.html");
-      const baseHtml = fs.readFileSync(baseHtmlPath, "utf8");
-      const injection = tags.join("\n");
-      const moduleScriptPattern = /([ \t]*<script\s+type="module"(?=[\s>]))/;
-
-      let patchedHtml: string;
-      if (moduleScriptPattern.test(baseHtml)) {
-        patchedHtml = baseHtml.replace(moduleScriptPattern, `${injection}\n$1`);
-      } else if (baseHtml.includes("</head>")) {
-        patchedHtml = baseHtml.replace("</head>", `${injection}\n  </head>`);
-      } else {
+      for (const f of [...CORE.map(([, out]) => path.join(coreDir, out)), uiJs, uiCss])
+        if (fs.existsSync(f)) hash.update(fs.readFileSync(f));
+      const v = `?v=${hash.digest("hex").slice(0, 10)}`;
+      const css = fs.existsSync(uiCss)
+        ? `    <link rel="stylesheet" href="/t3-plugin/ui/t3-plugin-ui.css${v}" />\n`
+        : "";
+      const block = [
+        "    <!-- T3HUD Host & React UI (built with Vite+ & TypeScript) -->",
+        ...CORE.map(([, out]) => `    <script src="/t3-plugin/core/${out}${v}"></script>`),
+        `${css}    <script defer src="/t3-plugin/ui/t3-plugin-ui.js${v}"></script>`,
+      ].join("\n");
+      const html = fs.readFileSync(path.join(distDir, ".index.base.html"), "utf8");
+      const modRe = /([ \t]*<script\s+type="module"(?=[\s>]))/;
+      const patched = modRe.test(html)
+        ? html.replace(modRe, `${block}\n$1`)
+        : html.replace("</head>", `${block}\n  </head>`);
+      if (patched === html)
         throw new Error('Could not find <script type="module"> or </head> in base index.html');
-      }
-
-      fs.writeFileSync(path.join(distDir, "index.html"), patchedHtml, "utf8");
-      const elapsed = Date.now() - buildStartedAt;
-      console.log(
-        `[T3HUD] Built custom frontend (Vite+ · React · TypeScript) in ${elapsed}ms -> ${distDir}`,
-      );
+      fs.writeFileSync(path.join(distDir, "index.html"), patched, "utf8");
+      const label = "[T3HUD] Built custom frontend (Vite+ · React · TypeScript)";
+      console.log(`${label} in ${Date.now() - t0}ms -> ${distDir}`);
     },
   };
 }

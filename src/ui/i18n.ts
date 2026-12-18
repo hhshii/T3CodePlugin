@@ -1,179 +1,67 @@
-export type MessageKey =
-  | "title"
-  | "settings"
-  | "settingsDesc"
-  | "displayMode"
-  | "modeThreadDetails"
-  | "modeModelInline"
-  | "modeThreadDetailsHint"
-  | "modeModelInlineHint"
-  | "save"
-  | "language"
-  | "followT3"
-  | "modelHistory"
-  | "clear"
-  | "emptyState"
-  | "waitingFirstToken"
-  | "toolWait"
-  | "liveBadge"
-  | "estBadge"
-  | "firstTokenLabel"
-  | "outputLabel"
-  | "peakLabel"
-  | "turnsMeta"
-  | "turnsMetaNoTtft"
-  | "shortcutHint"
-  | "inlineTooltip";
+const LOCALES = ["en", "zh", "zh-TW", "ja", "ko"] as const;
+const ENTRIES = {
+  title: "TPS|TPS|TPS|TPS|TPS",
+  settings: "Settings|设置|設定|設定|설정",
+  settingsDesc:
+    "Display mode, language, and speed history|展示模式、界面语言与模型速度记录|顯示模式、介面語言與模型速度紀錄|表示モード、言語、モデル速度履歴|표시 모드, 언어 및 모델 속도 기록",
+  displayMode: "Display Mode|展示模式|顯示模式|表示モード|표시 모드",
+  modeThreadDetails: "Thread Details|会话详情|對話詳情|スレッド詳細|스레드 세부정보",
+  modeModelInline: "Composer|输入框|輸入框|入力欄|입력창",
+  save: "Save|保存|儲存|保存|저장",
+  language: "Language|界面语言|介面語言|表示言語|언어",
+  followT3:
+    "Follow T3 ({locale})|跟随 T3 ({locale})|跟隨 T3 ({locale})|T3 に合わせる ({locale})|T3 설정 따름 ({locale})",
+  modelHistory: "Model History|模型速度历史|模型速度歷史|モデル速度履歴|모델 속도 기록",
+  clear: "Clear|清空|清除|クリア|지우기",
+  emptyState: "No data|暂无数据|尚無資料|データなし|데이터 없음",
+  waitingFirstToken: "Waiting|等待首字|等待首字|初回トークン待ち|첫 토큰 대기",
+  firstTokenLabel: "First {ttft}|首字 {ttft}|首字 {ttft}|初回 {ttft}|첫 토큰 {ttft}",
+  outputLabel: "{tokens} tok|输出 {tokens}|輸出 {tokens}|出力 {tokens}|출력 {tokens}",
+  turnsMeta:
+    "{turns} turns · TTFT {ttft}|{turns} 轮 · TTFT {ttft}|{turns} 輪 · TTFT {ttft}|{turns} ターン · TTFT {ttft}|{turns} 턴 · TTFT {ttft}",
+  turnsMetaNoTtft: "{turns} turns|{turns} 轮|{turns} 輪|{turns} ターン|{turns} 턴",
+  shortcutHint:
+    "Option+T opens settings anytime|任意界面按 Option+T 可打开设置|任意畫面按 Option+T 可開啟設定|Option+T でいつでも設定を開けます|Option+T로 언제든 설정 열기",
+  inlineTooltip:
+    "Live speed · Click for settings (Option+T)|实时生成速度 · 点击打开设置 (Option+T)|即時生成速度 · 點擊開啟設定 (Option+T)|リアルタイム速度 · クリックで設定 (Option+T)|실시간 속도 · 클릭하여 설정 열기 (Option+T)",
+  sessionTitle: "Session|会话|對話|セッション|세션",
+  sessionContext: "Context|上下文|上下文|コンテキスト|컨텍스트",
+  sessionTokens: "Tokens|Token|Token|トークン|토큰",
+  sessionCache: "Cache|缓存|快取|キャッシュ|캐시",
+  sessionActivity: "Activity|活动|活動|アクティビティ|활동",
+  sessionTotal: "{tokens} total|共 {tokens}|共 {tokens}|合計 {tokens}|총 {tokens}",
+  sessionInput: "In {tokens}|输入 {tokens}|輸入 {tokens}|入力 {tokens}|입력 {tokens}",
+  sessionOutput: "Out {tokens}|输出 {tokens}|輸出 {tokens}|出力 {tokens}|출력 {tokens}",
+  sessionReasoning: "Think {tokens}|思考 {tokens}|思考 {tokens}|思考 {tokens}|사고 {tokens}",
+  sessionCached: "{rate}% cached|命中 {rate}%|命中 {rate}%|キャッシュ {rate}%|캐시 {rate}%",
+  sessionCacheRead: "Read {tokens}|读取 {tokens}|讀取 {tokens}|読取 {tokens}|읽기 {tokens}",
+  sessionCacheWrite: "Write {tokens}|写入 {tokens}|寫入 {tokens}|書込 {tokens}|쓰기 {tokens}",
+  sessionTurns: "{turns} turns|{turns} 轮|{turns} 輪|{turns} ターン|{turns} 턴",
+  sessionTools: "{tools} tools|{tools} 次工具|{tools} 次工具|ツール {tools}|도구 {tools}",
+  sessionOther: "Other {tokens}|其他 {tokens}|其他 {tokens}|その他 {tokens}|기타 {tokens}",
+  sessionPartial: "Partial|部分|部分|一部|부분",
+  sessionAutoCompact:
+    "Auto-compact at {tokens}|自动压缩阈值 {tokens}|自動壓縮門檻 {tokens}|自動圧縮しきい値 {tokens}|자동 압축 임계값 {tokens}",
+} as const;
 
+export type MessageKey = keyof typeof ENTRIES;
 export interface LocaleOption {
   value: string;
   label?: string;
   labelKey?: MessageKey;
 }
-
 export const LOCALE_OPTIONS: readonly LocaleOption[] = [
   { value: "auto", labelKey: "followT3" },
-  { value: "zh", label: "简体中文" },
-  { value: "zh-TW", label: "繁體中文" },
-  { value: "en", label: "English" },
-  { value: "ja", label: "日本語" },
-  { value: "ko", label: "한국어" },
+  ...(["zh:简体中文", "zh-TW:繁體中文", "en:English", "ja:日本語", "ko:한국어"] as const).map(
+    (s) => {
+      const [value, label] = s.split(":");
+      return { value, label };
+    },
+  ),
 ];
-
-export const MESSAGES: Record<string, Record<MessageKey, string>> = {
-  en: {
-    title: "TPS",
-    settings: "Settings",
-    settingsDesc: "Display mode, language, and speed history",
-    displayMode: "Display Mode",
-    modeThreadDetails: "Thread Details",
-    modeModelInline: "Composer",
-    modeThreadDetailsHint: "Show interactive TPS curve inside Thread Details",
-    modeModelInlineHint: "Show live tok/s in the composer bar (shows - when idle)",
-    save: "Save",
-    language: "Language",
-    followT3: "Follow T3 ({locale})",
-    modelHistory: "Model History",
-    clear: "Clear",
-    emptyState: "No data",
-    waitingFirstToken: "Waiting",
-    toolWait: "Tool wait",
-    liveBadge: "Live",
-    estBadge: "Est",
-    firstTokenLabel: "First {ttft}",
-    outputLabel: "{tokens} tok",
-    peakLabel: "Peak {tps}",
-    turnsMeta: "{turns} turns · TTFT {ttft}",
-    turnsMetaNoTtft: "{turns} turns",
-    shortcutHint: "Option+T opens settings anytime",
-    inlineTooltip: "Live speed · Click for settings (Option+T)",
-  },
-  zh: {
-    title: "TPS",
-    settings: "设置",
-    settingsDesc: "展示模式、界面语言与模型速度记录",
-    displayMode: "展示模式",
-    modeThreadDetails: "会话详情",
-    modeModelInline: "输入框",
-    modeThreadDetailsHint: "在会话详情侧边栏展示可悬浮查看的 TPS 曲线",
-    modeModelInlineHint: "在输入框底部显示实时 tok/s，空闲时显示 -（点击打开设置）",
-    save: "保存",
-    language: "界面语言",
-    followT3: "跟随 T3 ({locale})",
-    modelHistory: "模型速度历史",
-    clear: "清空",
-    emptyState: "暂无数据",
-    waitingFirstToken: "等待首字",
-    toolWait: "工具执行中",
-    liveBadge: "实时",
-    estBadge: "估算",
-    firstTokenLabel: "首字 {ttft}",
-    outputLabel: "输出 {tokens}",
-    peakLabel: "峰值 {tps}",
-    turnsMeta: "{turns} 轮 · TTFT {ttft}",
-    turnsMetaNoTtft: "{turns} 轮",
-    shortcutHint: "任意界面按 Option+T 可打开设置",
-    inlineTooltip: "实时生成速度 · 点击打开设置 (Option+T)",
-  },
-  "zh-TW": {
-    title: "TPS",
-    settings: "設定",
-    settingsDesc: "顯示模式、介面語言與模型速度紀錄",
-    displayMode: "顯示模式",
-    modeThreadDetails: "對話詳情",
-    modeModelInline: "輸入框",
-    modeThreadDetailsHint: "在對話詳情側邊欄顯示可懸浮檢視的 TPS 曲線",
-    modeModelInlineHint: "在輸入框底部顯示即時 tok/s，待機時顯示 -（點擊開啟設定）",
-    save: "儲存",
-    language: "介面語言",
-    followT3: "跟隨 T3 ({locale})",
-    modelHistory: "模型速度歷史",
-    clear: "清除",
-    emptyState: "尚無資料",
-    waitingFirstToken: "等待首字",
-    toolWait: "工具執行中",
-    liveBadge: "即時",
-    estBadge: "估算",
-    firstTokenLabel: "首字 {ttft}",
-    outputLabel: "輸出 {tokens}",
-    peakLabel: "峰值 {tps}",
-    turnsMeta: "{turns} 輪 · TTFT {ttft}",
-    turnsMetaNoTtft: "{turns} 輪",
-    shortcutHint: "任意畫面按 Option+T 可開啟設定",
-    inlineTooltip: "即時生成速度 · 點擊開啟設定 (Option+T)",
-  },
-  ja: {
-    title: "TPS",
-    settings: "設定",
-    settingsDesc: "表示モード、言語、モデル速度履歴",
-    displayMode: "表示モード",
-    modeThreadDetails: "スレッド詳細",
-    modeModelInline: "入力欄",
-    modeThreadDetailsHint: "スレッド詳細にホバー確認できる TPS カーブを表示",
-    modeModelInlineHint: "入力欄にリアルタイム tok/s を表示（待機時は -、クリックで設定）",
-    save: "保存",
-    language: "表示言語",
-    followT3: "T3 に合わせる ({locale})",
-    modelHistory: "モデル速度履歴",
-    clear: "クリア",
-    emptyState: "データなし",
-    waitingFirstToken: "初回トークン待ち",
-    toolWait: "ツール待機",
-    liveBadge: "ライブ",
-    estBadge: "推定",
-    firstTokenLabel: "初回 {ttft}",
-    outputLabel: "出力 {tokens}",
-    peakLabel: "最大 {tps}",
-    turnsMeta: "{turns} ターン · TTFT {ttft}",
-    turnsMetaNoTtft: "{turns} ターン",
-    shortcutHint: "Option+T でいつでも設定を開けます",
-    inlineTooltip: "リアルタイム速度 · クリックで設定 (Option+T)",
-  },
-  ko: {
-    title: "TPS",
-    settings: "설정",
-    settingsDesc: "표시 모드, 언어 및 모델 속도 기록",
-    displayMode: "표시 모드",
-    modeThreadDetails: "스레드 세부정보",
-    modeModelInline: "입력창",
-    modeThreadDetailsHint: "스레드 세부정보에 호버 가능한 TPS 곡선 표시",
-    modeModelInlineHint: "입력창 하단에 실시간 tok/s 표시 (유휴 시 -, 클릭하여 설정)",
-    save: "저장",
-    language: "언어",
-    followT3: "T3 설정 따름 ({locale})",
-    modelHistory: "모델 속도 기록",
-    clear: "지우기",
-    emptyState: "데이터 없음",
-    waitingFirstToken: "첫 토큰 대기",
-    toolWait: "도구 실행 중",
-    liveBadge: "실시간",
-    estBadge: "추정",
-    firstTokenLabel: "첫 토큰 {ttft}",
-    outputLabel: "출력 {tokens}",
-    peakLabel: "최고 {tps}",
-    turnsMeta: "{turns} 턴 · TTFT {ttft}",
-    turnsMetaNoTtft: "{turns} 턴",
-    shortcutHint: "Option+T로 언제든 설정 열기",
-    inlineTooltip: "실시간 속도 · 클릭하여 설정 열기 (Option+T)",
-  },
-};
+export const MESSAGES = Object.fromEntries(
+  LOCALES.map((loc, idx) => [
+    loc,
+    Object.fromEntries(Object.entries(ENTRIES).map(([k, v]) => [k, v.split("|")[idx]])),
+  ]),
+) as Record<string, Record<MessageKey, string>>;

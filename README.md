@@ -20,15 +20,24 @@ T3HUD adds a clean, native-feeling HUD &amp; extensible plugin runtime to your i
 
 ## Two Focused Modes
 
-- **Thread Details (default).** Embeds a minimalist card inside T3 Code's scrollable Thread Details panel, showing Decode `tok/s` with an animated ECG indicator, TTFT and cumulative output tokens, a 1-second quantized TPS curve with a dashed peak line and hover tooltip, and a dedicated settings popover.
+- **Thread Details (default).** Embeds a minimalist card inside T3 Code's scrollable Thread Details panel, showing Decode `tok/s` with an animated ECG indicator, TTFT and cumulative output tokens, a fixed 60-second live TPS chart with labeled Y-axis ticks, a dashed peak reference and hover tooltip, and a dedicated settings popover.
 - **Composer.** Places a compact live `tok/s` badge to the left of T3 Code's model selector (including independent Side Chat panes) so composer controls never shift horizontally, showing a subtle icon + `-` when idle for one-click settings access. Press `Option+T` (`Alt+T`) anytime to open settings.
 
 ## Highlights
 
-- **Industry-standard Decode TPS + exact post-turn usage.** Measures generation speed excluding TTFT and tool-execution wait time across reasoning, assistant text, and tool call inputs while streaming, then locks onto server-reported `turnTokenUsage.outputTokens` when a turn finishes.
-- **1-second quantized curve.** Renders a 100-second FIFO rolling curve updated cleanly once per second, with a dashed peak reference line and interactive crosshair tooltip.
+- **Standard Decode TPS + exact post-turn usage.** Uses the Ollama / llama.cpp definition: output tokens divided by active decode time, excluding TTFT, tool execution, and the next-step TTFT after a tool. Live values estimate from streamed text or live `tokenUsage` deltas, and completed turns lock onto provider-reported `turnTokenUsage.outputTokens`. When idle with no active call, the panel displays persisted historical speed data instead of an empty state.
+- **Immediate, non-retroactive live chart.** Samples the trailing 1-second token rate every 250 ms over a fixed 60-second window (including streamed reasoning text and live `tokenUsage` output deltas). Tool execution intervals break the generation curve and render as shaded amber bands instead of pulling the line to zero; points are never backfilled or smoothed with future samples.
+- **Whole-session details.** Aggregates exact per-turn `turnTokenUsage` across the thread for total input/output tokens, cache reads/writes and hit rate, reasoning tokens, provider-ledger “other” usage, tool calls, duration, and cost. Current context occupancy comes from T3's `providerThreads[].contextUsage`, with post-compaction `afterTokenCount` taking precedence when newer.
 - **Multi-instance thread isolation.** Tracks main chat and side chat threads independently via T3 Code's DOM focus keys and side-chat pane bindings.
 - **Native theme & language sync.** Reuses T3 Code's CSS variables for light, dark, and custom themes, and watches `<html lang>` to follow T3 Code's language automatically (`en`, `zh`, `zh-TW`, `ja`, `ko`).
+
+## TPS Definition
+
+- **Decode TPS** = output tokens ÷ active decode time. TTFT and tool execution are excluded; time waiting for the first token of a model step after a tool is also excluded.
+- **TTFT** = turn start to first output token.
+- **Live curve** = trailing 1-second token rate sampled every 250 ms, plotted on a fixed 60-second time window with linear interpolation and nice-number Y-axis ticks.
+- **Session totals** = sum of exact `turnTokenUsage` values across the thread. Cache and reasoning tokens are subsets and are never double-counted; `otherUsage` is reported separately.
+- **References:** Ollama `eval_count / eval_duration`, llama.cpp server `predicted_n / predicted_ms`, and T3 Code's `turnTokenUsage` / `ThreadTokenUsageSnapshot` contracts.
 
 ## Quick Start
 
@@ -76,8 +85,8 @@ npm run build:clean
 ### Project Structure
 
 - `src/core/plugin-host.ts` — Shared WebSocket RPC tap, thread tracking, T3-synced i18n, and display mode persistence.
-- `src/core/tps-engine.ts` — Decode TPS, TTFT, tool-wait exclusion, 1-second FIFO time-series engine, and model leaderboard.
-- `src/ui/` — React + TypeScript + Radix UI components (`App`, `ThreadDetailsCard`, `TpsCurveChart`, `ModelInlineBadge`, `SettingsPopover`, `EcgIcon`, `i18n`).
+- `src/core/tps-engine.ts` — Decode TPS, TTFT, tool-wait and post-tool TTFT exclusion, 250 ms live sampling, 60-second rolling series, and model leaderboard.
+- `src/ui/` — React + TypeScript + Radix UI components (`App`, `ThreadDetailsCard`, `SessionDetails`, `TpsCurveChart`, `ModelInlineBadge`, `SettingsPopover`, `EcgIcon`, `i18n`).
 - `scripts/t3-asar-plugin.ts` & `vite.config.ts` — Vite+ build configuration, ASAR extractor, cache-busted HTML injector.
 - `test/` — Vitest unit tests for the plugin host and TPS engine.
 
